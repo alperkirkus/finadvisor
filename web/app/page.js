@@ -9,6 +9,8 @@ import MetricTable from "../components/MetricTable";
 import TopPicks from "../components/TopPicks";
 import MarketRegime from "../components/MarketRegime";
 import Signals from "../components/Signals";
+import TradeJournal from "../components/Journal";
+import Practice from "../components/Practice";
 
 function ThemeToggle() {
   const [theme, setTheme] = useState(null);
@@ -71,6 +73,8 @@ export default function Page() {
       const q = new URLSearchParams(location.search);
       if (q.get("v") === "signals") {
         setView({ tab: "signals", market: q.get("m") || "sp500", instrument: q.get("i") });
+      } else if (q.get("v") === "journal" || q.get("v") === "practice") {
+        setView((cur) => ({ ...cur, tab: q.get("v"), instrument: null }));
       } else if (!q.get("t")) {
         setView((cur) => ({ ...cur, tab: "companies" }));
       }
@@ -99,6 +103,7 @@ export default function Page() {
       q.set("m", next.market);
       if (next.instrument) q.set("i", next.instrument);
     }
+    if (next.tab === "journal" || next.tab === "practice") q.set("v", next.tab);
     const query = q.toString();
     history.pushState({}, "", query ? `?${query}` : location.pathname);
     window.scrollTo(0, 0);
@@ -135,7 +140,7 @@ export default function Page() {
       <main className="sheet">
         <div hidden={onCompany}>
           <div className="tabs" role="tablist" style={{ marginTop: 12 }}>
-            {[["companies", "Şirketler"], ["signals", "Sinyaller"]].map(([key, label]) => (
+            {[["companies", "Şirketler"], ["signals", "Sinyaller"], ["journal", "Günlük"], ["practice", "Alıştırma"]].map(([key, label]) => (
               <button key={key} role="tab" aria-selected={view.tab === key}
                       className={`seg ${view.tab === key ? "on" : ""}`}
                       onClick={() => show({ ...view, tab: key, instrument: null })}>
@@ -160,6 +165,8 @@ export default function Page() {
                      onInstrument={(i) => show({ ...view, instrument: i })}
                      onCompany={open} />
           )}
+          {view.tab === "journal" && <TradeJournal />}
+          {view.tab === "practice" && <Practice />}
         </div>
 
         {busy && <div className="small dim" style={{ marginTop: 40 }}>Yükleniyor…</div>}

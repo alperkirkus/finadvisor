@@ -10,6 +10,7 @@ S&P 500. Nothing here is fitted or tuned; it only records and compares.
     python src/tracking.py snapshot     # freeze today's screen
     python src/tracking.py snapshot --weekly    # only if this week has none
     python src/tracking.py report       # how every snapshot has done since
+    python src/tracking.py churn        # each snapshot against the one before
 
 A week without a snapshot cannot be made up later, so the weekly form is
 meant for a scheduler: scripts/snapshot.plist runs it every Monday morning
@@ -119,6 +120,58 @@ def report(workers=6):
     return out
 
 
+def churn():
+    """Each snapshot against the one before it: what changed, prices aside."""
+    snaps = _snapshots()
+    out = []
+    for old, new in zip(snaps, snaps[1:]):
+        before = {r["ticker"]: r for r in old["rows"]}
+        after = {r["ticker"]: r for r in new["rows"]}
+        shared = sorted(set(before) & set(after))
+        moves = defaultdict(int)
+        for t in shared:
+            if before[t]["verdict"] != after[t]["verdict"]:
+                moves[(before[t]["verdict"], after[t]["verdict"])] += 1
+        rets = [after[t]["price"] / before[t]["price"] - 1 for t in shared
+                if before[t]["price"] and after[t]["price"]]
+        index = (new["index_level"] / old["index_level"] - 1
+                 if new.get("index_level") and old.get("index_level") else None)
+        out.append({
+            "from": old["date"], "to": new["date"], "shared": len(shared),
+            "changed": sum(moves.values()),
+            "moves": sorted(moves.items(), key=lambda kv: -kv[1]),
+            "dropped": sorted(set(before) - set(after)),
+            "added": sorted(set(after) - set(before)),
+            "top10_kept": [t for t in old["top10"] if t in new["top10"]],
+            "top10_out": [t for t in old["top10"] if t not in new["top10"]],
+            "top10_in": [t for t in new["top10"] if t not in old["top10"]],
+            "screen_average": sum(rets) / len(rets) if rets else None,
+            "index": index,
+        })
+    return out
+
+
+def _print_churn(rows):
+    if not rows:
+        print("Karsilastirmak icin en az iki anlik goruntu gerekir.")
+        return
+    pct = lambda x: "%+6.1f%%" % (x * 100) if x is not None else "   -"
+    for r in rows:
+        print("\n%s -> %s, ortak %d sirket:" % (r["from"], r["to"], r["shared"]))
+        print("  karari degisen %d (%.0f%%)   ekran ortalamasi %s   S&P 500 %s"
+              % (r["changed"], 100.0 * r["changed"] / max(r["shared"], 1),
+                 pct(r["screen_average"]), pct(r["index"])))
+        for (a, b), n in r["moves"]:
+            print("  %4d  %s -> %s" % (n, a, b))
+        print("  ilk 10: kalan %d, cikan %s, giren %s"
+              % (len(r["top10_kept"]), ", ".join(r["top10_out"]) or "-",
+                 ", ".join(r["top10_in"]) or "-"))
+        if r["dropped"]:
+            print("  fiyati kalmayan / cikan: %s" % ", ".join(r["dropped"]))
+        if r["added"]:
+            print("  yeni: %s" % ", ".join(r["added"]))
+
+
 def _print(rows):
     if not rows:
         print("Henuz anlik goruntu yok: python src/tracking.py snapshot")
@@ -150,5 +203,7 @@ if __name__ == "__main__":
     elif cmd == "snapshot":
         path, n = snapshot(rebuild="--rebuild" in sys.argv)
         print("%d sirket kaydedildi: %s" % (n, path))
+    elif cmd == "churn":
+        _print_churn(churn())
     else:
         _print(report())

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Daily rebuild of what the Sinyaller tab shows: fetches the daily bars and
+  runs `signals.py refresh` for every market, up to three times when the
+  fetch fails. Not installed by anything in this repository. To install:
+
+    sed "s|__REPO__|$PWD|g" scripts/signals.plist > ~/Library/LaunchAgents/com.finadvisor.signals.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.finadvisor.signals.plist
+
+  01:00 on the machine's clock, Tuesday to Saturday: the owner's clock is
+  UTC+3, where the US session of the day before ends at 23:00 or 00:00, so
+  the last bar is a finished one. launchd runs a missed time at the next
+  wake. Each run leaves tracking/signals/<market>_<last bar>.json.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.finadvisor.signals</string>
+  <key>WorkingDirectory</key>
+  <string>__REPO__</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__REPO__/.venv/bin/python</string>
+    <string>scripts/retry.py</string>
+    <string>3</string>
+    <string>600</string>
+    <string>3600</string>
+    <string>--</string>
+    <string>__REPO__/.venv/bin/python</string>
+    <string>indicators/lab/signals.py</string>
+    <string>refresh</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>1</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>1</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>1</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>1</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>6</integer><key>Hour</key><integer>1</integer><key>Minute</key><integer>0</integer></dict>
+  </array>
+  <key>StandardOutPath</key>
+  <string>__REPO__/data/signals/daily.log</string>
+  <key>StandardErrorPath</key>
+  <string>__REPO__/data/signals/daily.log</string>
+</dict>
+</plist>

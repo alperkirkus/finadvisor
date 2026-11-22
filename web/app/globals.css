@@ -433,3 +433,56 @@ svg .fade { animation: fade-in 0.5s ease 0.35s both; }
   .fade, svg .fade, .rise, .candle, .bar { animation: none; }
   .sigcard, .seg { transition: none; }
 }
+.sizing { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; margin: 0 22px 14px; }
+.sizing label { display: grid; gap: 4px; }
+.sizing input { width: 150px; }
+.sizing > span { flex: 1 1 260px; }
+.replay:focus { outline: none; }
+.replay-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 10px; }
+.replay-controls .seg { padding: 6px 12px; }
+.replay-go { padding: 0 8px 0 0; font-size: 12px; }
+.fundyears { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px 16px; }
+
+/* --- journal: the owner's own trades and the sizing form ---------------- */
+.jbar { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-bottom: 14px; }
+.jform { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px 14px; }
+.jform label, .jact label { display: grid; gap: 4px; }
+.jform .wide { grid-column: span 2; }
+.jselect {
+  font: inherit; font-size: 16px; color: var(--ink); background: var(--fill);
+  border: 0; border-radius: 10px; padding: 8px 12px; width: 100%;
+}
+.jsize { display: grid; gap: 6px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--hair); }
+.jsize b { color: var(--ink); font-weight: 600; }
+.jact { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; padding: 0 22px 12px; }
+.jact input, .jact .jselect { width: 170px; }
+.jrow-wrap { border-top: 1px solid var(--hair); }
+.jopen, .jclosed, .jsplit {
+  display: grid; gap: 8px; padding: 9px 22px; align-items: baseline;
+}
+.jopen { grid-template-columns: 1.5fr 1.5fr 1.1fr 0.5fr 1fr 1.2fr; }
+.jclosed { grid-template-columns: 1.5fr 1.5fr 1.5fr 0.8fr 1fr 0.7fr 0.5fr; border-top: 1px solid var(--hair); }
+.jsplit { grid-template-columns: 2fr 0.6fr 0.7fr 0.8fr 0.8fr; border-top: 1px solid var(--hair); }
+.jopen.sighead, .jclosed.sighead, .jsplit.sighead { border-top: 0; }
+.jopen > span:nth-child(n+3), .jclosed > span:nth-child(n+6), .jsplit > span:not(:first-child) { text-align: right; }
+@media (max-width: 640px) {
+  .jform { grid-template-columns: repeat(2, 1fr); }
+  .jopen { grid-template-columns: 1.4fr 1fr 1.2fr; }
+  .jopen > span:nth-child(2), .jopen > span:nth-child(4), .jopen > span:nth-child(5) { display: none; }
+  .jclosed { grid-template-columns: 1.6fr 0.9fr 0.6fr; }
+  .jclosed > span:nth-child(2), .jclosed > span:nth-child(3), .jclosed > span:nth-child(4),
+  .jclosed > span:nth-child(5) { display: none; }
+}
+
+/* --- practice: blind bars, no dates ------------------------------------- */
+.pchart { width: 100%; height: auto; display: block; }
+.pchart .pup line, .pchart .pup rect { stroke: var(--good); fill: var(--good); }
+.pchart .pdown line, .pchart .pdown rect { stroke: var(--critical); fill: var(--critical); }
+.pchart .pentry { stroke: var(--accent); stroke-dasharray: 4 3; }
+.pchart .pstop { stroke: var(--critical); stroke-dasharray: 4 3; }
+.pchart .ptarget { stroke: var(--good); stroke-dasharray: 4 3; }
+.pchart .pmark { stroke: var(--ink-3); stroke-dasharray: 2 4; }
+.pchart .plabel { font-size: 11px; stroke: none; }
+.pchart .plabel.pentry { fill: var(--accent); }
+.pchart .plabel.pstop { fill: var(--critical); }
+.pchart .plabel.ptarget { fill: var(--good); }

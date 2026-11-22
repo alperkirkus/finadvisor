@@ -90,10 +90,13 @@ def number(m, expr):
 
 # ------------------------------------------------------------------ the walk
 #
-# A stop policy is a row of nine numbers: initial kind and size, trailing
+# A stop policy is a row of ten numbers: initial kind and size, trailing
 # kind and size, the R at which the stop goes to break-even, the target in
 # R, the part sold at the target, whether the system's exit rule is kept,
-# and the stall limit in days. policy() builds it from a system.
+# the stall limit in days, and the ATRs under the highest close to which the
+# stop is raised on a day the system's `tighten` condition holds. policy()
+# builds it from a system. `leave` carries two flags a day and instrument:
+# 1 the exit rule, 2 the tighten condition.
 
 @njit(cache=True)
 def _first_stop(cfg, price, unit, level_initial, level_trail, distance, close):
@@ -129,6 +132,7 @@ def _trade(o, h, low, c, atr, lows, leave, dist, j, t, end, hold, live_end, cfg)
     price = o[a, j]
     ik, tk, tx = cfg[0], cfg[2], cfg[3]
     be, tgt, part, use_exit, stall = cfg[4], cfg[5], cfg[6], cfg[7] > 0, cfg[8]
+    tight = cfg[9]
     distance = dist[t, j] if ik == 4 else 0.0
     if ik == 4 and not distance > 0:
         return a, np.nan, 0, np.nan, 0.0, np.nan, 0, 0, np.nan, np.nan, 0.0
@@ -180,7 +184,7 @@ def _trade(o, h, low, c, atr, lows, leave, dist, j, t, end, hold, live_end, cfg)
         due = 0
         if pending != 0:
             due = pending
-        elif use_exit and leave[d, j]:
+        elif use_exit and (leave[d, j] & 1) != 0:
             due = 3
         elif stall > 0 and d - a + 1 >= stall and cd < price:
             due = 4
@@ -194,6 +198,8 @@ def _trade(o, h, low, c, atr, lows, leave, dist, j, t, end, hold, live_end, cfg)
                 level = lows[int(tx), d, j]
             elif tk == 3:
                 level = high_close * (1.0 - tx)
+            if tight > 0 and (leave[d, j] & 2) != 0 and high_close - tight * atr[d, j] > level:
+                level = high_close - tight * atr[d, j]
             if level > stop:
                 stop = level
             if (to_entry or (be > 0 and high >= price + be * risk)) and price > stop:
@@ -234,15 +240,17 @@ def _list(o, h, low, c, atr, lows, leave, dist, sig_j, sig_t, ends, hold, live_e
 @njit(cache=True)
 def _each(o, h, low, c, atr, lows, leave, dist, sig_j, sig_t, ends, hold, cfg):
     """Every signal traded on its own, whether or not the instrument is
-    already held: (gross result, initial stop, days) per signal, NaN where
-    there is no trade. For judging entries, not for a record."""
-    out = np.full((len(sig_t), 3), np.nan)
+    already held: (gross result, initial stop, days, the exit's day, its
+    reason as in REASONS) per signal, NaN where there is no trade. For
+    judging entries, not for a record."""
+    out = np.full((len(sig_t), 5), np.nan)
     for k in range(len(sig_t)):
         j, t = sig_j[k], sig_t[k]
         day, price, reason, first, gross, stop, due, gapped, high, low_seen, sold = _trade(
             o, h, low, c, atr, lows, leave, dist, j, t, ends[j], hold, -1, cfg)
         if reason != 0:
             out[k, 0], out[k, 1], out[k, 2] = gross, first, max(day - t - 1, 1)
+            out[k, 3], out[k, 4] = day, reason
     return out
 
 
@@ -313,19 +321,22 @@ def policy(system):
     A system carries either `stop_atr` (a number of ATRs under the entry,
     or null) or `stop`: {"initial": [kind, size], "trail": [kind, size],
     "breakeven_r", "target_r", "target_part", "rule_exit", "stall_days",
-    "bail"}. Kinds: initial none | atr | pct | low | expr, trail none |
-    chandelier | low | pct. `low` takes a window from LOWS; `expr` takes a
-    formula for the stop's distance under the signal close, as a share of
-    it. `bail` is one more exit rule, read at the close like `exit`."""
+    "bail", "tighten"}. Kinds: initial none | atr | pct | low | expr, trail
+    none | chandelier | low | pct. `low` takes a window from LOWS; `expr`
+    takes a formula for the stop's distance under the signal close, as a
+    share of it. `bail` is one more exit rule, read at the close like
+    `exit`. `tighten` is [a condition, a number of ATRs]: at a close where
+    the condition holds the stop is raised to that many ATRs under the
+    highest close since entry, and never lowered again."""
     spec = system.get("stop")
     if spec is None:
         x = system.get("stop_atr")
         spec = {"initial": ["atr", x]} if x else {}
     unknown = set(spec) - {"initial", "trail", "breakeven_r", "target_r", "target_part", "rule_exit",
-                           "stall_days", "bail"}
+                           "stall_days", "bail", "tighten"}
     if unknown:
         raise ValueError("unknown stop fields: %s" % sorted(unknown))
-    row = np.zeros(9, dtype=np.float64)
+    row = np.zeros(10, dtype=np.float64)
     for at, kinds, field in ((0, INITIAL, "initial"), (2, TRAIL, "trail")):
         kind, size = spec.get(field) or ("none", 0)
         if kind not in kinds:
@@ -344,6 +355,13 @@ def policy(system):
     row[6] = spec.get("target_part") or 1
     row[7] = 1 if spec.get("rule_exit", True) or spec.get("bail") else 0
     row[8] = spec.get("stall_days") or 0
+    if spec.get("tighten"):
+        size = spec["tighten"][1]
+        if not (isinstance(size, (int, float)) and math.isfinite(size) and size > 0):
+            raise ValueError("tighten needs a positive number of ATRs, not %r" % (size,))
+        if not (row[0] or row[2]):
+            raise ValueError("tighten needs a stop to raise")
+        row[9] = size
     if (row[4] or row[5]) and not (row[0] or row[2]):
         raise ValueError("a target or a break-even move in R needs a stop")
     if not (row[4] >= 0 and row[5] >= 0 and 0 < row[6] <= 1 and row[8] >= 0):
@@ -380,6 +398,9 @@ def prepare(m, system, first, last, live=False):
     leave = flags(m, system["exit"]) if system.get("exit") else np.zeros(m.member.shape, dtype=bool)
     if spec.get("bail"):                 # read even when the system's own exit is dropped
         leave = (leave if spec.get("rule_exit", True) else np.zeros_like(leave)) | flags(m, spec["bail"])
+    leave = leave.astype(np.int8)
+    if spec.get("tighten"):
+        leave |= 2 * flags(m, spec["tighten"][0]).astype(np.int8)
     initial = spec.get("initial") or ("none", 0)
     dist = number(m, initial[1]) if initial[0] == "expr" else np.zeros((1, 1))
     window = np.array([first <= d <= last for d in m.dates])

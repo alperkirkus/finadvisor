@@ -1,0 +1,38 @@
+{
+  "note": "What the sizing calculator and the journal know about an instrument class. Stock and ETF costs are the per-side rates of CLAUDE.md with a one-dollar minimum ticket on US orders. The futures rows are contract specifications (multiplier, tick) plus figures marked assumed: a commission and fee a side from a web lookup on 2026-11-22 and half a tick of slippage a side. Margins differ by broker and are left empty until the owner types his broker's.",
+  "classes": {
+    "sp500": {
+      "label": "ABD hissesi (S&P 500)", "currency": "USD", "multiplier": 1, "tick": 0.01,
+      "cost_rate": 0.001, "min_ticket": 1.0, "whole_units": true
+    },
+    "midsmall": {
+      "label": "ABD hissesi (orta/küçük)", "currency": "USD", "multiplier": 1, "tick": 0.01,
+      "cost_rate": 0.002, "min_ticket": 1.0, "whole_units": true
+    },
+    "etf": {
+      "label": "ABD ETF", "currency": "USD", "multiplier": 1, "tick": 0.01,
+      "cost_rate": 0.0005, "min_ticket": 1.0, "whole_units": true
+    },
+    "bist": {
+      "label": "BIST hissesi", "currency": "TRY", "multiplier": 1, "tick": 0.01,
+      "cost_rate": 0.002, "min_ticket": 0.0, "whole_units": true
+    },
+    "MES": {
+      "label": "Mikro S&P 500 vadeli (MES)", "currency": "USD", "multiplier": 5, "tick": 0.25,
+      "cost_per_contract": 0.65, "slippage_ticks": 0.5, "whole_units": true, "future": true,
+      "day_margin": null, "overnight_margin": null,
+      "assumed": ["cost_per_contract", "slippage_ticks"]
+    },
+    "MNQ": {
+      "label": "Mikro Nasdaq-100 vadeli (MNQ)", "currency": "USD", "multiplier": 2, "tick": 0.25,
+      "cost_per_contract": 0.65, "slippage_ticks": 0.5, "whole_units": true, "future": true,
+      "day_margin": null, "overnight_margin": null,
+      "assumed": ["cost_per_contract", "slippage_ticks"]
+    },
+    "other": {
+      "label": "Diğer (ücreti elle yaz)", "currency": "USD", "multiplier": 1, "tick": 0.0,
+      "cost_rate": 0.0, "min_ticket": 0.0, "whole_units": false,
+      "assumed": ["cost_rate"]
+    }
+  }
+}

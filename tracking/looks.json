@@ -1,0 +1,53 @@
+{
+  "note": "Every look at a forward record, so the monthly review can state how many times a record was read before a decision. A look is any reading of results that could change what is done next: a `signals.py diff`, journal statistics read for a study, the paper ledger's account. Add a line; never remove one. Reading the Günlük tab while trading is not a look at a study: Phase 48's sample is read once, at 100 closed trades.",
+  "records": {
+    "signals_forward": {
+      "what": "tracking/signals/, the live signals after 2026-11-13 (signals.py diff)",
+      "started": "2026-11-13",
+      "looks": [
+        {
+          "date": "2026-11-20",
+          "by": "builder",
+          "note": "diff read when the owner asked for the run against the previous one; readings before this file existed were not counted"
+        },
+        {
+          "date": "2026-11-22",
+          "by": "builder",
+          "note": "Phase 50 (the dip score cut finer) read the lab panel, which ends 2026-10-30: no day of the forward record was read. Entered to say so; not a look.",
+          "counted": false
+        },
+        {
+          "date": "2026-11-22",
+          "by": "builder",
+          "note": "the owner asked for the algorithms' state: signals.py diff for sp500, etf, bist and the forward summaries (dip sp500 1 trade, etf 4, others 0)"
+        }
+      ]
+    },
+    "journal_phase48": {
+      "what": "tracking/journal/trades.jsonl, practice (blind) and paper trades against random entries (plan.md Phase 48)",
+      "started": "2026-11-22",
+      "looks": []
+    },
+    "paper_ledger": {
+      "what": "tracking/paper/<market>.jsonl, signals frozen when first seen (not built yet)",
+      "started": null,
+      "looks": []
+    },
+    "phase51_cells": {
+      "what": "Phase 51 cells on S&P 500 2017-2025 (crash.py study)",
+      "started": "2026-11-22",
+      "looks": [
+        {
+          "date": "2026-11-22",
+          "by": "builder",
+          "note": "the registered read, 200 orderings"
+        },
+        {
+          "date": "2026-11-22",
+          "by": "builder",
+          "note": "unregistered: D2 close at cap 10 against 200 circular shifts of its days (5 orderings), p 0.030 for one cell"
+        }
+      ]
+    }
+  }
+}

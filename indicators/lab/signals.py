@@ -13,6 +13,11 @@ application reads:
 
     signals.py refresh [market]    # fetch the bars again, then build
     signals.py build [market]      # build from the bars already fetched
+    signals.py diff [market]       # the latest build against the one before
+    signals.py record [market]     # freeze the build on disk (build does it)
+
+Every build leaves tracking/signals/<market>_<last bar>.json: the signals as
+they stood, so a later build can be read against it.
 
 What leads the list is the combined algorithm of a market and family
 (combine.py, plan.md Phase 25): one signal per instrument, out of all the
@@ -25,6 +30,7 @@ quotes of the day. The list of systems was fixed on FIXED_ON; trades whose
 signal came later are counted apart as `forward`, the only part of the
 record that the choice of systems could not have seen.
 """
+import itertools
 import json
 import os
 import sys
@@ -34,7 +40,10 @@ from collections import defaultdict
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import breadth as W           # noqa: E402
+import capital as M           # noqa: E402
 import combine as K           # noqa: E402
+import consistent as CS       # noqa: E402
 import engine as E            # noqa: E402
 import panel as P             # noqa: E402
 import stops as X             # noqa: E402
@@ -43,6 +52,9 @@ import trades as T            # noqa: E402
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 OUT = os.path.join(ROOT, "data", "signals")
 RANKING = os.path.join(ROOT, "data", "ranking.json")
+# A record, not a cache: an earlier build cannot be regenerated once the bars
+# move on, so it lives in the repository beside the screen's snapshots.
+RECORDS = os.path.join(ROOT, "tracking", "signals")
 FIXED_ON = "2026-11-13"
 START = "2006-01-01"
 CHART_DAYS = 750
@@ -325,8 +337,15 @@ _LAB = {}
 def _lab(universe):
     if universe not in _LAB:
         _LAB.clear()                     # one panel in memory at a time
-        _LAB[universe] = E.Market(universe)
+        _LAB[universe] = CS.market(universe)
     return _LAB[universe]
+
+
+def breadth(m):
+    """The share of members over their 200-day average, day by day."""
+    above = (m.parts["ma_gap200"] > 0) & m.member
+    known = np.isfinite(m.parts["ma_gap200"]) & m.member
+    return above.sum(axis=1) / np.maximum(known.sum(axis=1), 1)
 
 
 def combined(market, m, through):
@@ -351,9 +370,15 @@ def combined(market, m, through):
         title, text = COMBINED[family]
         lab = _lab(MARKETS[market]["lab"])
         lab_entry, _ = K.take(lab, model, variant)
+        # The same algorithm with no entry in a falling market (plan.md, Phase
+        # 43, the market gate): read on the S&P 500 only, so only shown there.
+        gated = None
+        if market == "sp500":
+            calm = (breadth(lab) >= REGIMES[0][2])[:, None]
+            gated = T.simulate(lab, {**system, "entry": lab_entry & calm}, START, lab.dates[-1], live=True)
         record = performance(lab, T.simulate(lab, {**system, "entry": lab_entry}, START,
                                              lab.dates[-1], live=True),
-                             symbols(market), lab.dates[-1])
+                             symbols(market), lab.dates[-1], gated=gated)
         how = (SCORE_TEXT % variant["top"] if variant["kind"] == "ridge" else
                VOTES_TEXT % variant["k"] if variant["kind"] == "votes" else
                TREE_TEXT % "; ".join(conditions(model["tree"], model["features"], p)
@@ -369,6 +394,141 @@ def combined(market, m, through):
             "baseline": {"discover": combo["discover"][family]["0"],
                          "validate": combo["validate"][family]["0"], "sealed": sealed["all"]},
             "members": len(model["members"]), "performance": record})
+    return out
+
+
+HOLD_TEXT = ("Aday: piyasa yukarıdayken (üyelerin yarısından fazlası 200 günlük ortalamasının üstünde), "
+             "50 günlük ortalaması 200 günlüğün, fiyatı da 200 günlüğün üstünde olan ve günlük hareket aralığı "
+             "üyelerin en sakin beşte ikisinde kalan hisse. Çıkış: 50 günlük ortalama 200 günlüğün altına inince. "
+             "Kazanç az sayıda büyük işlemden gelir; işlemlerin çoğu stopla kapanır.")
+
+
+HOLD_NOTE = ("Uzun tutuş listesindeki \"Pozisyonda\" satırları geçmişte açılmış işlemlerdir ve bugün "
+             "alınmaz: fiyat alıştan uzaklaştığı için stop artık 1R'den çok daha uzaktadır. Yalnız \"Yeni "
+             "sinyal\" bir giriştir. Kural her sinyali alınmış sayar; 10.000 dolarlık bir hesap yaklaşık on "
+             "beş sinyalden birini alabilir ve hangilerini aldığı sonucu çok değiştirir.")
+
+
+def summary_open(trades):
+    """As `summary`, with the positions still open valued at the last close."""
+    live = [t for t in trades if t["reason"] != "pending" and t["r"] is not None]
+    if not live:
+        return {"trades": 0, "wins": 0, "net": None, "r": None, "open": 0}
+    return {"trades": len(live), "wins": sum(t["net"] > 0 for t in live),
+            "net": round(float(np.mean([t["net"] for t in live])), 4),
+            "r": round(float(np.mean([t["r"] for t in live])), 2),
+            "open": sum(t["reason"] == "open" for t in live)}
+
+
+def long_hold(market, m, through):
+    """The long-hold rule of plan.md Phases 26 to 41 as one more algorithm of
+    the S&P 500 page: its trades on the live bars, its record on the lab's
+    panel. It was studied on stocks only, so only that market shows it."""
+    if market != "sp500":
+        return []
+    system = {"id": "trend_hold", **{k: W.RULE[k] for k in ("entry", "exit", "stop_atr", "max_days")}}
+    lab = _lab(MARKETS[market]["lab"])
+    record = [t for t in T.simulate(lab, system, START, lab.dates[-1], live=True)]
+    closed = [t for t in record if t["reason"] not in ("open", "pending") and t["r"] is not None]
+    periods = {}
+    for stage, (first, last) in E.STAGES.items():
+        periods[stage] = T.statistics(lab, [t for t in closed if first <= t["signal"] <= last], first, last)
+    return [{"system": system, "trades": T.simulate(m, system, START, through, live=True),
+             "title": "Uzun tutuş", "rule": HOLD_TEXT, "status": "marked", "periods": periods,
+             "baseline": None, "members": None, "chip": "hesapta endeksin gerisinde", "note": HOLD_NOTE,
+             "performance": performance(lab, record, symbols(market), lab.dates[-1], idle_index=False)}]
+
+
+FUND_START, FUND_RISK, FUND_SEEDS = 10000.0, 0.01, 200
+# A side, and the least an order costs: the lab's, and a low-cost broker's
+# commission with nothing allowed for the fill (an assumption, not measured).
+FUND_COSTS = ((None, 1.0), (0.0003, 0.35))
+
+
+def _index(dates):
+    """SPY's close-to-close return on each of `dates` (0 where it has no bar)."""
+    p = P.load("panel_etf.npz")
+    days = [str(d) for d in p["dates"]]
+    c = p["close"][:, [str(x) for x in p["labels"]].index("SPY")].astype(float)
+    ret = {days[i]: c[i] / c[i - 1] - 1 for i in range(1, len(days)) if np.isfinite(c[i]) and np.isfinite(c[i - 1])}
+    return np.array([ret.get(d, 0.0) for d in dates])
+
+
+def funded_accounts(m, trades, idle_index=True, gated=None):
+    """The algorithm as an account in the owner's terms (plan.md, Phases 41
+    and 43): 1R a fixed sum, a position sized as that sum over the stop's
+    distance with no cap, taken in full or not at all. Read at the lab's
+    cost and at a cheaper one, with idle money in bills and in SPY (its
+    orders paid like the others). Without `idle_index` the SPY rows are left
+    out: a rule that is fully invested has no idle money to put there. BIST
+    is read at its own cost only."""
+    lira = m.universe == "bist"
+    first = next(i for i, d in enumerate(m.dates) if d >= UNSEEN)
+    span, dates = (UNSEEN, m.dates[-1]), m.dates[first:]
+    year = np.array([d[:4] for d in dates])
+    bills = np.zeros(len(m.dates)) if lira else M.bills(m.dates)
+    index = None if lira else _index(m.dates)
+
+    def figures(equity):
+        daily = equity / np.concatenate([[FUND_START], equity[:-1]]) - 1
+        return {"yearly": float((equity[-1] / FUND_START) ** (252 / len(equity)) - 1),
+                "drawdown": float((equity / np.maximum.accumulate(np.maximum(equity, FUND_START)) - 1).min()),
+                "final": float(equity[-1]),
+                "by_year": {y: float(np.prod(1 + daily[year == y]) - 1) for y in sorted(set(year))}}
+
+    out = {"start": FUND_START, "risk": FUND_RISK, "seeds": FUND_SEEDS, "since": UNSEEN[:4],
+           "through": m.dates[-1], "rows": [],
+           "members": figures(FUND_START * np.cumprod(1 + M.members_daily(m)[first:])),
+           "index": None if lira else figures(FUND_START * np.cumprod(1 + index[first:]))}
+    keep = m.cost
+    try:
+        seen = set()
+        for cost, ticket in FUND_COSTS[:1] if lira else FUND_COSTS:
+            m.cost = keep if cost is None else min(cost, keep)
+            if (m.cost, ticket) in seen:
+                continue
+            seen.add((m.cost, ticket))
+            for (idle, series), (gate, book) in itertools.product(
+                    (("bills", None),) + ((("index", index),) if index is not None and idle_index else ()),
+                    ((False, trades),) + (((True, gated),) if gated else ())):
+                runs, taken, money, invested = [], [], [], []
+                for seed in range(FUND_SEEDS):
+                    rows, _, _, worth, _, equity, _ = M.funded(m, book, span, FUND_START, share=FUND_RISK,
+                                                               ticket=0.0 if lira else ticket, seed=seed,
+                                                               bill=bills, idle=series)
+                    if not rows:
+                        continue
+                    runs.append(figures(equity))
+                    taken.append(len(rows))
+                    money.append(np.mean([x[2] for x in rows]))
+                    invested.append(float((worth / np.concatenate([[FUND_START], equity[:-1]])).mean()))
+                if not runs:
+                    continue
+                yearly = np.array([r["yearly"] for r in runs])
+                by_year = {y: float(np.median([r["by_year"][y] for r in runs])) for y in runs[0]["by_year"]}
+                against = {}
+                if out["index"] is not None:
+                    # Where the account's lead over the index comes from: the
+                    # years it is ahead, and the yearly gap without its best one.
+                    ratio = {y: (1 + by_year[y]) / (1 + out["index"]["by_year"][y]) for y in by_year}
+                    best = max(ratio, key=ratio.get)
+                    rest = [v for y, v in ratio.items() if y != best]
+                    against = {"years": len(ratio), "years_over": int(sum(v > 1 for v in ratio.values())),
+                               "best_year": best, "best_year_gap": float(ratio[best] - 1),
+                               "gap_without_best": float(np.prod(rest) ** (1 / len(rest)) - 1) if rest else None}
+                out["rows"].append({
+                    "cost": m.cost, "ticket": 0.0 if lira else ticket, "idle": idle, "gate": gate,
+                    "registered": cost is None,
+                    "yearly": float(np.median(yearly)), "yearly_low": float(yearly.min()),
+                    "yearly_high": float(yearly.max()),
+                    "drawdown": float(np.median([r["drawdown"] for r in runs])),
+                    "final": float(np.median([r["final"] for r in runs])),
+                    "trades_a_month": float(np.median(taken) / (len(dates) / 21)),
+                    "avg_r": float(np.median(money)), "invested": float(np.median(invested)),
+                    "seeds_over_index": None if lira else float(np.mean(yearly > out["index"]["yearly"])),
+                    "against_index": against, "by_year": by_year})
+    finally:
+        m.cost = keep
     return out
 
 
@@ -395,7 +555,7 @@ UNSEEN = "2017-01-01"                    # the algorithms were fitted on the yea
 SLOTS = 5                                # positions the account of the Performans tab may hold
 
 
-def performance(m, trades, names, through):
+def performance(m, trades, names, through, idle_index=True, gated=None):
     """The closed trades of an algorithm on the live bars, as the questions
     an owner asks: how many, how often right, how much, how bad in a row,
     by year, by state of the market, by instrument, at other costs, and
@@ -464,7 +624,8 @@ def performance(m, trades, names, through):
         "instruments_traded": len(by_instrument),
         "costs": [{"per_side": c, "net": float((gross - 2 * c).mean()),
                    "win_rate": float((gross - 2 * c > 0).mean())} for c in COST_STEPS],
-        "account": account, "slots": SLOTS, "holding": holding, "through": through}
+        "account": account, "slots": SLOTS, "holding": holding, "through": through,
+        "funded": funded_accounts(m, trades, idle_index, gated)}
 
 
 def fundamentals():
@@ -519,6 +680,14 @@ def public(t):
             **({"agree": t["agree"]} if "agree" in t else {})}
 
 
+def marks(t):
+    """What the card must say about a live signal's stop: wider than R is
+    meant for, or still an estimate (a pending signal's stop is set from the
+    signal day's close; the trade sets it from the next open)."""
+    return {"wide_stop": bool(t["risk"] and t["risk"] > W.WIDE_STOP),
+            "stop_is_estimate": t["reason"] == "pending"}
+
+
 def summary(trades):
     """Closed trades only: how many, how many won, the mean net result."""
     done = [t for t in trades if t["reason"] not in ("open", "pending")]
@@ -538,6 +707,97 @@ def _write(path, payload):
     os.replace(path + ".tmp", path)
 
 
+RECORD_FIELDS = ("instrument", "system", "title", "state", "signal", "entry", "entry_price",
+                 "stop", "stop_now", "risk", "r", "net", "days")
+
+
+def record(market, payload=None):
+    """Freezes the signals of a build under tracking/signals/, one file per
+    market and last bar, so the next build has something to be read against."""
+    payload = payload or json.load(open(os.path.join(OUT, market + ".json")))
+    path = os.path.join(RECORDS, "%s_%s.json" % (market, payload["through"]))
+    _write(path, {"market": market, "through": payload["through"],
+                  "generated_at": payload["generated_at"],
+                  "signals": [{k: s.get(k) for k in RECORD_FIELDS}
+                              | {"combined": bool(s.get("combined"))}
+                              for s in payload["signals"]]})
+    return path
+
+
+def _records(market):
+    if not os.path.isdir(RECORDS):
+        return []
+    names = sorted(n for n in os.listdir(RECORDS)
+                   if n.startswith(market + "_") and n.endswith(".json"))
+    return [json.load(open(os.path.join(RECORDS, n))) for n in names]
+
+
+def _closed(market, s):
+    """How a signal that left the list ended, from the instrument's journal."""
+    path = os.path.join(OUT, market, s["instrument"] + ".json")
+    if not os.path.exists(path):
+        return None
+    for j in json.load(open(path))["systems"]:
+        if j["id"] == s["system"]:
+            return next((t for t in j["trades"] if t["signal"] == s["signal"]), None)
+    return None
+
+
+def diff(market):
+    """The latest record of a market against the one before it."""
+    records = _records(market)
+    if len(records) < 2:
+        return None
+    old, new = records[-2], records[-1]
+    key = lambda s: (s["instrument"], s["system"], s["signal"])
+    before = {key(s): s for s in old["signals"]}
+    after = {key(s): s for s in new["signals"]}
+    gone = []
+    for k in sorted(set(before) - set(after)):
+        gone.append({**before[k], "end": _closed(market, before[k])})
+    kept = [{"was": before[k], "now": after[k]} for k in sorted(set(before) & set(after))]
+    return {"market": market, "from": old["through"], "to": new["through"],
+            "new": [after[k] for k in sorted(set(after) - set(before))],
+            "gone": gone, "kept": kept}
+
+
+def _print_diff(d, market):
+    if d is None:
+        print("%s: karsilastirilacak onceki kayit yok" % market)
+        return
+    r = lambda x: "   -" if x is None else "%+.2fR" % x
+    print("\n%s: %s -> %s   yeni %d, kapanan/dusen %d, suren %d"
+          % (market, d["from"], d["to"], len(d["new"]), len(d["gone"]), len(d["kept"])))
+    for s in d["new"]:
+        print("  yeni     %-8s %-22s %-7s sinyal %s  stop mesafesi %s"
+              % (s["instrument"], s["system"][:22], s["state"], s["signal"],
+                 "-" if s["risk"] is None else "%.1f%%" % (s["risk"] * 100)))
+    done = []
+    for s in d["gone"]:
+        end = s["end"]
+        if end is None:
+            print("  dustu    %-8s %-22s sinyal %s  islem olmadi"
+                  % (s["instrument"], s["system"][:22], s["signal"]))
+            continue
+        if end["r"] is not None:
+            done.append(end["r"])
+        print("  kapandi  %-8s %-22s sinyal %s  %s  %s  (%s)"
+              % (s["instrument"], s["system"][:22], s["signal"], end["exit"] or "-",
+                 r(end["r"]), end["reason"]))
+    for k in d["kept"]:
+        was, now = k["was"], k["now"]
+        print("  suruyor  %-8s %-22s %-7s -> %-7s  %s -> %s"
+              % (now["instrument"], now["system"][:22], was["state"], now["state"],
+                 r(was["r"]), r(now["r"])))
+    if done:
+        print("  kapananlar: %d islem, ortalama %s, toplam %s"
+              % (len(done), r(sum(done) / len(done)), r(sum(done))))
+    live = [k["now"]["r"] - (k["was"]["r"] or 0.0) for k in d["kept"]
+            if k["now"]["r"] is not None]
+    if live:
+        print("  surenlerde degisim: %d pozisyon, toplam %s" % (len(live), r(sum(live))))
+
+
 def build(market):
     cfg = MARKETS[market]
     rows = E.ledger(cfg["lab"])
@@ -546,11 +806,11 @@ def build(market):
         raise SystemExit("%s: once `trades.py --universe %s product`" % (market, cfg["lab"]))
     names = symbols(market)
     restated = X.load_result(cfg["lab"]).get("restated", {})
-    m = E.Market(_live(market))
+    m = CS.market(_live(market))
     through, close = m.dates[-1], m.bars["close"]
     column = {label: j for j, label in enumerate(m.labels)}
     systems, signals, journals = [], [], defaultdict(list)
-    joint = combined(market, m, through)
+    joint = combined(market, m, through) + long_hold(market, m, through)
     for c in joint:
         by_instrument = defaultdict(list)
         for t in c["trades"]:
@@ -562,9 +822,11 @@ def build(market):
             "max_days": c["system"]["max_days"],
             "periods": {stage: {k: c["periods"][stage].get(k) for k in PERIOD_FIELDS}
                         for stage in E.STAGES},
-            "baseline": {stage: {k: c["baseline"][stage].get(k) for k in PERIOD_FIELDS}
-                         for stage in E.STAGES},
+            "baseline": c["baseline"] and {stage: {k: c["baseline"][stage].get(k) for k in PERIOD_FIELDS}
+                                           for stage in E.STAGES},
             "after": summary([t for t in c["trades"] if period(t["signal"]) == "after"]),
+            "after_all": summary_open([t for t in c["trades"] if period(t["signal"]) == "after"]),
+            "chip": c.get("chip"), "note": c.get("note"),
             "forward": summary([t for t in c["trades"] if period(t["signal"]) == "forward"])})
         for label, own in by_instrument.items():
             last = own[-1]
@@ -577,7 +839,7 @@ def build(market):
                 signals.append({"instrument": label, "name": names.get(label, label),
                                 "system": c["system"]["id"], "title": c["title"], "state": state,
                                 "combined": True, "status": c["status"], "own": summary(own),
-                                **public(last)})
+                                **public(last), **marks(last)})
     for s in chosen:
         d = s["discover"]
         system = {"id": d["id"], **d["system"]}
@@ -613,27 +875,32 @@ def build(market):
             if listed and state != "flat":
                 signals.append({"instrument": label, "name": names.get(label, label),
                                 "system": d["id"], "title": title, "state": state,
-                                "own": summary(own), **public(last)})
+                                "own": summary(own), **public(last), **marks(last)})
     systems.sort(key=lambda x: (not x.get("combined"), x["status"] != "listed", x["id"]))
     signals.sort(key=lambda x: (not x.get("combined"), x["state"] != "pending", x["days"],
                                 x["instrument"]))
     generated = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    _write(os.path.join(OUT, market + ".json"), {
+    payload = {
         "market": market, "label": cfg["label"], "currency": cfg["currency"],
         "generated_at": generated, "through": through, "fixed_on": FIXED_ON,
+        "breadth": {"share": float(breadth(m)[-1]), "falling": bool(breadth(m)[-1] < REGIMES[0][2]),
+                    "below": REGIMES[0][2]},
         "cost_per_side": m.cost, "tried": len(T.by_system(rows)), "shown": len(chosen),
         "risk_per_trade": T.RISK, "position_cap": T.CAP, "stops_restated": bool(restated),
         "listed": sum(x["status"] == "listed" and not x.get("combined") for x in systems),
         "combined": [x["id"] for x in systems if x.get("combined")],
         "instruments": [{"instrument": label, "name": names.get(label, label)}
                         for label in sorted(m.labels)],
-        "systems": systems, "signals": signals})
+        "systems": systems, "signals": signals}
+    _write(os.path.join(OUT, market + ".json"), payload)
+    record(market, payload)
     company = fundamentals() if market == "sp500" else {}
     for label, j in column.items():
         ok = np.where(np.isfinite(close[:, j]))[0][-CHART_DAYS:]
         _write(os.path.join(OUT, market, label + ".json"), {
             "instrument": label, "name": names.get(label, label), "market": market,
-            "currency": cfg["currency"], "through": through, "generated_at": generated,
+            "currency": cfg["currency"], "cost_per_side": m.cost, "through": through,
+            "generated_at": generated,
             "fundamental": company.get(label),
             "prices": [[m.dates[i]] + [_digits(float(m.bars[k][i, j]))
                                        for k in ("open", "high", "low", "close")] for i in ok],
@@ -649,11 +916,17 @@ def build(market):
 
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else "build"
-    if command not in ("refresh", "build"):
+    if command not in ("refresh", "build", "record", "diff"):
         raise SystemExit("bilinmeyen komut: %s" % command)
     for name in sys.argv[2:] or list(MARKETS):
         if name not in MARKETS:
             raise SystemExit("bilinmeyen piyasa: %s" % name)
+        if command == "record":
+            print(record(name))
+            continue
+        if command == "diff":
+            _print_diff(diff(name), name)
+            continue
         if command == "refresh":
             fetch(name)
         build(name)

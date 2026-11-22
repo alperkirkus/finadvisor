@@ -8,7 +8,8 @@
     sed "s|__REPO__|$PWD|g" scripts/intraday.plist > ~/Library/LaunchAgents/com.finadvisor.intraday.plist
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.finadvisor.intraday.plist
 
-  Saturday morning, when the week's last session is complete.
+  Saturday morning, when the week's last session is complete. A run that
+  loses more than a fifth of the symbols is tried up to three times.
 -->
 <plist version="1.0">
 <dict>
@@ -18,6 +19,12 @@
   <string>__REPO__</string>
   <key>ProgramArguments</key>
   <array>
+    <string>__REPO__/.venv/bin/python</string>
+    <string>scripts/retry.py</string>
+    <string>3</string>
+    <string>600</string>
+    <string>1800</string>
+    <string>--</string>
     <string>__REPO__/.venv/bin/python</string>
     <string>intraday/bars.py</string>
     <string>collect</string>

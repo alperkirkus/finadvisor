@@ -23,10 +23,50 @@ function inR(v, d = 2) {
   const zero = Number(v.toFixed(d)) === 0;
   return `${v > 0 && !zero ? "+" : ""}${zero ? text.replace("-", "") : text}R`;
 }
-// The share of the account a position takes when the trade risks `budget`
-// of it and no position may exceed `cap`.
-const sizeOf = (risk, budget, cap) => (risk ? Math.min(budget / risk, cap) : null);
 const riskOf = (v) => (v == null ? "–" : `%${(v * 100).toFixed(1).replace(".", ",")}`);
+const money = (v, currency) =>
+  v == null ? "–" : `${Math.round(v).toLocaleString("tr-TR")} ${currency === "TRY" ? "₺" : "$"}`;
+// A typed number, or null when the box is empty or holds no positive number.
+function amount(text) {
+  if (text == null || text === "") return null;
+  const v = Number(String(text).replace(",", "."));
+  return Number.isFinite(v) && v > 0 ? v : null;
+}
+// R is a fixed sum of money: the position is that sum over the stop's
+// distance, with no cap. `want` is its share of the account; with an account
+// it becomes whole units, the money they cost and what a stop loses with the
+// commission. A US order costs at least a dollar a side.
+const MIN_STOP = 0.001;
+function sizing(s, account, budget, d) {
+  if (!s.risk || !(budget > 0)) return null;
+  const want = budget / Math.max(s.risk, MIN_STOP);
+  const ref = s.state === "pending" ? s.exit_price : s.entry_price;
+  if (!account || !(ref > 0)) return { want };
+  const units = Math.floor((account * want) / ref);
+  const cost = units * ref;
+  const fee = d.currency === "USD" ? Math.max(1, cost * d.cost_per_side) : cost * d.cost_per_side;
+  return { want, units, cost, loss: cost * s.risk + (units > 0 ? 2 * fee : 0) };
+}
+function useStored(key) {
+  const [v, setV] = useState("");
+  useEffect(() => { setV(localStorage.getItem(key) ?? ""); }, [key]);
+  return [v, (next) => { setV(next); localStorage.setItem(key, next); }];
+}
+
+// Weekdays after the last bar and before today: sessions the file on disk
+// does not have. A market holiday counts as one, so the page says "unless a
+// holiday" beside it.
+function missedSessions(through) {
+  const d = new Date(`${through}T00:00:00`);
+  if (!through || Number.isNaN(d.getTime())) return 0;
+  const end = new Date();
+  end.setHours(0, 0, 0, 0);
+  let n = 0;
+  for (d.setDate(d.getDate() + 1); d < end && n < 30; d.setDate(d.getDate() + 1)) {
+    if (d.getDay() !== 0 && d.getDay() !== 6) n += 1;
+  }
+  return n;
+}
 
 const PERIODS = [
   ["discover", "2006–2016"],
@@ -85,9 +125,9 @@ function Field({ label, children }) {
 
 /* One position or one fresh signal, as labelled figures rather than a
    sentence: what was paid, where it stands, where it is cut. */
-function SignalCard({ s, d, index, onOpen }) {
+function SignalCard({ s, d, index, onOpen, account, budget }) {
   const pending = s.state === "pending";
-  const size = sizeOf(s.risk, d.risk_per_trade, d.position_cap);
+  const z = sizing(s, account, budget, d);
   return (
     <button className="sigcard rise" style={{ "--i": index }} onClick={() => onOpen(s.instrument)}>
       <div className="sigcard-top">
@@ -112,8 +152,35 @@ function SignalCard({ s, d, index, onOpen }) {
         </Field>
         <Field label="Zarar kes (stop)">{price(s.stop_now ?? s.stop)}</Field>
         <Field label="Risk (1R)">fiyatın {riskOf(s.risk)}'i</Field>
-        <Field label="Pozisyon payı">hesabın {share(size)}'i</Field>
+        <Field label="Tam 1R için pozisyon">
+          {z ? <span className={z.want > 1 ? "s-warning" : ""}>hesabın {share(z.want)}'i</span> : "–"}
+        </Field>
       </div>
+      {z && (
+        <div className="micro sigcard-foot">
+          {z.units != null && (z.units > 0 ? (
+            <span className="num">
+              {count(z.units)} adet = {money(z.cost, d.currency)}; stop olursa komisyonla{" "}
+              −{money(z.loss, d.currency)} ({inR(-z.loss / (account * budget), 2)}).{" "}
+            </span>
+          ) : <span className="s-warning">Bu riskle bir adet bile alınamıyor. </span>)}
+          {z.want > 1 && (
+            <span className="s-warning">
+              Kaldıraçsız tam 1R alınamaz: pozisyon hesaptan büyük; küçültülürse risk 1R'nin altına iner.{" "}
+            </span>
+          )}
+          {s.wide_stop && <span className="s-warning">Stop geniş (fiyatın %15'inden uzak). </span>}
+          {!pending && s.exit_price > 0 && (s.stop_now ?? s.stop) > 0
+            && 1 - (s.stop_now ?? s.stop) / s.exit_price > Math.max(1.5 * s.risk, 0.02) && (
+            <span className="s-warning">
+              Bu, alış günündeki büyüklüktür. Bugünkü fiyattan alınırsa stop fiyatın{" "}
+              {riskOf(1 - (s.stop_now ?? s.stop) / s.exit_price)} altında kalır; aynı adetle stop olmak{" "}
+              {inR(-(1 - (s.stop_now ?? s.stop) / s.exit_price) * s.exit_price / (s.risk * s.entry_price), 1)} eder.{" "}
+            </span>
+          )}
+          {pending && <span>Stop ve adet tahmindir; gerçeği yarınki açılış fiyatından çıkar. </span>}
+        </div>
+      )}
       <div className="micro sigcard-foot">
         {s.agree?.length > 0 && <>Sinyali veren {s.agree.length} kural: {s.agree.join(", ")}. </>}
         Bu enstrümanda geçmişte {s.own.trades} işlem, {s.own.wins} kazanç
@@ -130,6 +197,11 @@ function SignalCard({ s, d, index, onOpen }) {
    length would not have made. */
 function Record({ system, cost = 0 }) {
   const later = [["2026", system.after], ["Kural sonrası", system.forward]];
+  // A rule that holds for months has closed only its early stop-outs of the
+  // year; the same year with the positions still open valued at the last close.
+  if (system.after_all && system.after_all.open > 0) {
+    later.splice(1, 0, [`2026, açık ${system.after_all.open} pozisyon dahil`, system.after_all]);
+  }
   const base = system.baseline;
   // What is left of the edge over a random purchase once a round trip is paid.
   const left = (edge) => (edge == null ? null : edge - 2 * cost);
@@ -193,11 +265,11 @@ function SystemCard({ system, startOpen = false, cost = 0 }) {
       <button className="sigtitle" onClick={() => setOpen(!open)} aria-expanded={open}>
         <span>
           <span className="title">{system.title}</span>
-          {system.combined && (
+          {system.combined && system.members && (
             <span className="dim small"> · {system.members} kuralın ortak kararı</span>
           )}
           {system.status === "marked" && (
-            <span className="chip s-warning" style={{ marginLeft: 8 }}>2022–25'te tutmadı</span>
+            <span className="chip s-warning" style={{ marginLeft: 8 }}>{system.chip || "2022–25'te tutmadı"}</span>
           )}
         </span>
         <span className="small" style={{ whiteSpace: "nowrap" }}>
@@ -234,20 +306,49 @@ function Verdict({ systems, currency }) {
         <b>{worth ? "Dikkatle okunmalı." : "Bu liste işlem önerisi değildir: algoritma işlem yapmaya değmiyor."}</b>
       </div>
       {rows.map((s) => {
-        const p = s.performance;
+        const p = s.performance, f = p.funded;
+        const base = f?.rows.find((r) => r.registered && r.idle === "bills");
+        const best = f?.rows.filter((r) => r.idle === "index").slice(-1)[0];
+        if (!base) {
+          return (
+            <div className="small" key={s.id} style={{ marginTop: 6 }}>
+              {s.title}: {p.since}'den beri {p.slots} pozisyonluk bir hesap yılda{" "}
+              <span className={`num s-${tone(p.account.yearly)}`}>{pct(p.account.yearly, 1)}</span> getirdi;
+              aynı dönemde piyasayı olduğu gibi tutmak yılda{" "}
+              <span className="num">{pct(p.holding.yearly, 1)}</span>. İşlem başı {inR(p.avg_r)}, kazanan{" "}
+              {share(p.win_rate)}.
+            </div>
+          );
+        }
         return (
           <div className="small" key={s.id} style={{ marginTop: 6 }}>
-            {s.title}: {p.since}'den beri {p.slots} pozisyonluk bir hesap yılda{" "}
-            <span className={`num s-${tone(p.account.yearly)}`}>{pct(p.account.yearly, 1)}</span> getirdi;
-            aynı dönemde piyasayı olduğu gibi tutmak yılda{" "}
-            <span className="num">{pct(p.holding.yearly, 1)}</span>. İşlem başı {inR(p.avg_r)}, kazanan{" "}
-            {share(p.win_rate)}.
+            <b>{s.title}:</b> {money(f.start, currency)} hesap, her işlemde hesabın %{f.risk * 100}'i riskte,
+            pozisyon tam büyüklükte alınır ya da hiç alınmaz. {f.since}'den beri yılda{" "}
+            <span className={`num s-${tone(base.yearly)}`}>{pct(base.yearly, 1)}</span>, en derin düşüş{" "}
+            <span className="num">{pct(base.drawdown, 0)}</span>, ayda{" "}
+            {base.trades_a_month.toFixed(1).replace(".", ",")} işlem.
+            {best && (
+              <> Boş para SPY'da ve taraf başına %{(best.cost * 100).toFixed(2).replace(".", ",")} maliyetle
+                (varsayım, ölçülmedi; SPY emirleri de bu maliyetle sayıldı) yılda{" "}
+                <span className="num">{pct(best.yearly, 1)}</span>,
+                düşüş <span className="num">{pct(best.drawdown, 0)}</span>.</>
+            )}{" "}
+            {f.index ? "SPY'ı tutmak" : "Piyasayı tutmak"} yılda{" "}
+            <span className="num">{pct((f.index || f.members).yearly, 1)}</span>, düşüş{" "}
+            <span className="num">{pct((f.index || f.members).drawdown, 0)}</span>.
+            {best?.against_index?.gap_without_best != null && best.yearly > f.index.yearly && (
+              <> SPY'ın üstündeki fark {best.against_index.years} yılın {best.against_index.years_over}'inde var
+                ve en iyi yılı ({best.against_index.best_year}) çıkınca yılda{" "}
+                {pct(best.against_index.gap_without_best, 1)}; SPY yerine işlem yapmak için neden değil.</>
+            )}{" "}
+            Hesabın alabildiği işlemlerde işlem başı {inR(base.avg_r)}; her sinyal alınabilseydi {inR(p.avg_r)}.
           </div>
         );
       })}
       <div className="micro" style={{ marginTop: 8 }}>
-        Bağımsız değerlendirme, 13 Kas 2026: bu kuralların kazancı piyasada bulunmanın getirisidir;
-        hiçbiri endeksi tutmaktan fazla para kazandırmadı ve bir hesap sinyallerin çoğunu alamıyor.
+        Bağımsız değerlendirme, 21 Kas 2026: bu kuralların kazancı piyasada bulunmanın getirisidir; en iyi
+        satır, ölçülmemiş bir maliyet varsayımıyla, SPY ile aynı düzeyde ve daha derin düşüşle; hiçbiri SPY
+        yerine işlem yapmaya değmez ve bir hesap sinyallerin çoğunu alamıyor.
         {currency === "TRY" && " BIST rakamları nominal liradır."} Ayrıntı "Performans" sekmesinde.
       </div>
     </div>
@@ -340,6 +441,98 @@ function YearBars({ rows }) {
 
 /* The questions an owner asks of an algorithm, answered from the years it
    was not fitted on. */
+/* The algorithm as an account in the owner's terms: R a fixed sum, the
+   position that sum over the stop's distance, taken in full or not at all.
+   The reader chooses what an order costs and where idle money sits. */
+function Funded({ f, currency }) {
+  const keyOf = (r) => `${r.cost}-${r.ticket}`;
+  const costs = [...new Map(f.rows.map((r) => [keyOf(r), r])).values()];
+  const [cost, setCost] = useState(keyOf(costs[0]));
+  const [idle, setIdle] = useState("bills");
+  const [gate, setGate] = useState(false);
+  const hasIndex = f.rows.some((r) => r.idle === "index");
+  const hasGate = f.rows.some((r) => r.gate);
+  const row = f.rows.find((r) => keyOf(r) === cost && r.idle === idle && Boolean(r.gate) === gate)
+    || f.rows.find((r) => keyOf(r) === cost && Boolean(r.gate) === gate) || f.rows[0];
+  const open = f.rows.find((r) => keyOf(r) === keyOf(row) && r.idle === row.idle && !r.gate);
+  const bench = f.index || f.members;
+  const benchName = f.index ? "SPY'ı tutmak" : "Piyasayı tutmak";
+  return (
+    <>
+      <div className="section-title" style={{ marginTop: 26 }}>
+        Senin tanımınla hesap <span className="dim">· 1R sabit tutar, tam büyüklük ya da hiç</span>
+      </div>
+      <div className="group group-pad">
+        <div className="chart-head" style={{ flexWrap: "wrap", gap: 8 }}>
+          <Segments label="Komisyon" value={keyOf(row)} onChange={setCost} className="filters tight"
+                    options={costs.map((r) => ({
+                      key: keyOf(r),
+                      label: `%${(r.cost * 100).toFixed(2).replace(".", ",")}${r.ticket ? ` · en az ${String(r.ticket).replace(".", ",")} $` : ""}`,
+                    }))} />
+          {hasIndex && (
+            <Segments label="Boş para" value={row.idle} onChange={setIdle} className="filters tight"
+                      options={[{ key: "bills", label: "Boş para bonoda" }, { key: "index", label: "Boş para SPY'da" }]} />
+          )}
+          {hasGate && (
+            <Segments label="Trend filtresi" value={row.gate ? "on" : "off"} onChange={(k) => setGate(k === "on")}
+                      className="filters tight"
+                      options={[{ key: "off", label: "Her piyasada alış" },
+                                { key: "on", label: "Düşen piyasada alış yok" }]} />
+          )}
+        </div>
+        <div className="tiles four" style={{ marginTop: 12 }}>
+          <Tile label="Yıllık getiri" value={row.yearly} format={(v) => pct(v, 1)} toneOf
+                hint={`denemeler ${pct(row.yearly_low, 1)} … ${pct(row.yearly_high, 1)}`} />
+          <Tile label="En derin düşüş" value={row.drawdown} format={(v) => pct(v, 0)} />
+          <Tile label={`${money(f.start, currency)} şuna döndü`} value={row.final} format={(v) => money(v, currency)}
+                hint={`${benchName}: ${money(bench.final, currency)}`} />
+          <Tile label="Ayda alınan işlem" value={row.trades_a_month} format={(v) => v.toFixed(1).replace(".", ",")}
+                hint={`işlem başı ${inR(row.avg_r)} · ortalama %${Math.round(row.invested * 100)} yatırımda`} />
+        </div>
+        <div className="small" style={{ marginTop: 12 }}>
+          <b>{benchName}:</b> yılda <span className="num">{pct(bench.yearly, 1)}</span>, en derin düşüş{" "}
+          <span className="num">{pct(bench.drawdown, 0)}</span>.{" "}
+          {row.yearly <= bench.yearly ? "Hesap bunun gerisinde."
+            : Math.abs(row.yearly - bench.yearly) < 0.01
+              ? `Hesap bununla aynı düzeyde (fark yılda ${pct(row.yearly - bench.yearly, 1)} puan)${row.drawdown < bench.drawdown ? ", düşüşü daha derin" : ""}.`
+              : `Hesap getiride bunun üstünde${row.drawdown < bench.drawdown ? ", düşüşü daha derin" : ""}.`}
+          {row.against_index?.gap_without_best != null && row.yearly > bench.yearly &&
+            ` Üstünde olduğu yıl sayısı ${row.against_index.years_over} / ${row.against_index.years}; en iyi yılı (${row.against_index.best_year}) çıkınca fark yılda ${pct(row.against_index.gap_without_best, 1)}.`}
+          {row.seeds_over_index != null &&
+            ` Denemelerin %${Math.round(row.seeds_over_index * 100)}'i SPY'ın üstünde bitti; bu bir olasılık değildir, aynı geçmişin farklı sinyal sıralamalarıdır.`}
+        </div>
+        {row.gate && open && (
+          <div className="small" style={{ marginTop: 8 }}>
+            <b>Trend filtresi:</b> üyelerin %40'ından azı 200 günlük ortalamasının üstündeyken yeni alış
+            yapılmaz. Filtresiz hâline göre yıllık getiri{" "}
+            <span className="num">{pct(row.yearly - open.yearly, 1)}</span> puan, en derin düşüş{" "}
+            <span className="num">{pct(open.drawdown, 0)}</span> yerine{" "}
+            <span className="num">{pct(row.drawdown, 0)}</span>. Filtre çöküşteki alışları da toparlanmadaki
+            alışları da keser; bu yıllara bakılarak bulundu ve denetlenmedi.
+          </div>
+        )}
+        <div className="fundyears small num" style={{ marginTop: 12 }}>
+          {Object.keys(row.by_year).map((y) => (
+            <span key={y}>
+              <span className="dim">{y}</span>{" "}
+              <span className={`s-${tone(row.by_year[y])}`}>{pct(row.by_year[y], 0)}</span>
+              <span className="dim"> / {pct(bench.by_year[y], 0)}</span>
+            </span>
+          ))}
+        </div>
+        <div className="micro" style={{ marginTop: 10 }}>
+          Yıl yıl: hesap / {f.index ? "SPY" : "piyasa"}. Hesap {money(f.start, currency)} ile başlar, her işlemde
+          başlangıcın %{f.risk * 100}'ini riske eder, pozisyona tavan koymaz; parası yetmeyen sinyali küçültmez,
+          atlar. {f.seeds} denemenin ortancasıdır (aynı gün gelen sinyallerin sırası rastgele). Komisyon
+          seçenekleri varsayımdır: gerçek aracının emir başı ücreti ve açılış fiyatındaki sapma ölçülmedi.
+          {hasIndex && " \"Boş para SPY'da\": pozisyonda olmayan para endeks fonunda bekler ve fona her giriş çıkış aynı maliyetle sayılır; bu kısım algoritmanın değil endeksin getirisidir."}
+          {" "}Bu yıllar algoritma seçilirken görülmüştür; ileriye dönük kanıt değildir.
+        </div>
+      </div>
+    </>
+  );
+}
+
 function Performance({ system, d }) {
   const p = system.performance;
   const [more, setMore] = useState(false);
@@ -354,6 +547,7 @@ function Performance({ system, d }) {
   const a = p.account;
   return (
     <div className="fade">
+      <div className="section-title">Her sinyal alınsaydı (sınırsız para varsayımı)</div>
       <div className="group">
         <div className="tiles four">
           <Tile label={`İşlem (${p.since}'den beri)`} value={p.trades} format={count}
@@ -383,7 +577,11 @@ function Performance({ system, d }) {
         </div>
       </div>
 
-      <div className="section-title" style={{ marginTop: 26 }}>Her sinyali alamayan bir hesap</div>
+      {p.funded && p.funded.rows.length > 0 && <Funded key={system.id} f={p.funded} currency={d.currency} />}
+
+      <div className="section-title" style={{ marginTop: 26 }}>
+        Eski hesap <span className="dim">· 5 pozisyon, her biri en çok hesabın beşte biri</span>
+      </div>
       <div className="group">
         <div className="tiles four">
           <Tile label="Yıllık getiri" value={a.yearly} format={(v) => pct(v, 1)} toneOf />
@@ -405,7 +603,10 @@ function Performance({ system, d }) {
       </div>
       <div className="section-foot">
         Hesap: aynı anda en çok {p.slots} pozisyon, her biri hesabın en çok %{d.position_cap * 100}'si, her
-        işlemde hesabın %{d.risk_per_trade * 100}'i riskte; yer yokken gelen sinyal alınmaz. {p.since}'den{" "}
+        işlemde hesabın %{d.risk_per_trade * 100}'i riskte; yer yokken gelen sinyal alınmaz. Tavan yüzünden
+        stopu fiyatın {riskOf(d.risk_per_trade / d.position_cap)}'inden yakın olan işlemler 1R'den az riske
+        eder; yukarıdaki işlem başı R ise her işlemi tam 1R sayar, yani iki bölüm aynı işlemleri aynı
+        büyüklükte anlatmaz. {p.since}'den{" "}
         {day(p.through)} tarihine, komisyon dahil. Sermayenin ortalama {share(a.invested)}'i yatırımdaydı.
         Düşüş kapanan işlemlerden hesaplanır; gün içindeki en kötü an daha derindir. "Piyasayı tutmak":
         her gün listedeki bütün enstrümanlar eşit ağırlıkla, komisyonsuz.
@@ -610,16 +811,200 @@ function CandleChart({ prices, trades, through }) {
   );
 }
 
+const RW = 720, RH = 360;
+
+/* One trade replayed bar by bar: the bars before the signal, the signal's
+   close, the purchase at the next open with the position tool laid over the
+   chart (red from the entry down to the stop, green above it, a line at
+   every R), each day of the hold, and the sale. The reader moves the bars. */
+function TradeReplay({ prices, trade: t, title, currency, cost, onClose }) {
+  const [accountText] = useStored(currency === "TRY" ? "account-try" : "account-usd");
+  const [riskText] = useStored("risk-percent");
+  const index = useMemo(() => new Map(prices.map((p, i) => [p[0], i])), [prices]);
+  const a = index.get(t.entry);
+  const s = index.get(t.signal) ?? a - 1;
+  const b = t.exit ? index.get(t.exit) ?? prices.length - 1 : prices.length - 1;
+  const from = Math.max(0, s - 30), to = Math.min(prices.length - 1, b + 5);
+  const view = useMemo(() => prices.slice(from, to + 1), [prices, from, to]);
+  const is = s - from, ia = a - from, ib = b - from;
+  const [shown, setShown] = useState(is);
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => { setShown(is); setPlaying(false); }, [t.signal, t.entry, is]);
+  useEffect(() => {
+    if (!playing) return undefined;
+    if (shown >= view.length - 1) { setPlaying(false); return undefined; }
+    const id = setTimeout(() => setShown((v) => Math.min(v + 1, view.length - 1)), 650);
+    return () => clearTimeout(id);
+  }, [playing, shown, view.length]);
+
+  const entry = t.entry_price, stop = t.stop;
+  const unit = stop != null ? Math.max(entry - stop, entry * MIN_STOP) : null;
+  let lo = Math.min(...view.map((p) => p[3])), hi = Math.max(...view.map((p) => p[2]));
+  if (stop != null) { lo = Math.min(lo, stop); hi = Math.max(hi, entry + 2 * unit); }
+  const pad = (hi - lo) * 0.05 || 1;
+  lo -= pad; hi += pad;
+  const step = (RW - PL - PR) / view.length;
+  const x = (i) => PL + (i + 0.5) * step;
+  const y = (v) => PT + (1 - (v - lo) / (hi - lo)) * (RH - PT - PB);
+  const body = Math.max(Math.min(step * 0.7, 11), 1);
+  const bar = view[shown];
+  const inTrade = shown >= ia;
+  const over = t.exit && shown >= ib;
+  const right = x(Math.min(shown, ib)) + step / 2;
+  const ladder = [];
+  if (unit) for (let k = 1; entry + k * unit < hi; k += 1) ladder.push(k);
+  const account = amount(accountText);
+  const budget = (amount(riskText) ?? 1) / 100;
+  const units = account && unit ? Math.floor((account * budget) / unit) : null;
+  const closeR = unit ? (bar[4] - entry) / unit : null;
+  const move = (n) => { setPlaying(false); setShown((v) => Math.max(0, Math.min(view.length - 1, v + n))); };
+
+  let story;
+  if (shown < is) story = "İşlemden önce. Kural henüz sinyal vermedi.";
+  else if (shown === is && is < ia) {
+    story = `Sinyal günü. Kapanışta koşullar sağlandı${t.agree?.length ? ` (${t.agree.join(", ")})` : ""}. Alış emri ertesi günün açılışına verilir.`;
+  } else if (shown === ia && !(over && ib === ia)) {
+    story = `Alış: açılışta ${price(entry)}.${stop != null ? ` Stop ${price(stop)}, alışın ${riskOf(t.risk)} altı; aradaki fark 1R.` : ""} Gün ${price(bar[4])} kapandı.`;
+  } else if (!over) {
+    story = `Pozisyonda, ${shown - ia + 1}. gün. Kapanış ${price(bar[4])}: ${pct(bar[4] / entry - 1)}${closeR != null ? ` (${inR(closeR, 2)}, komisyon öncesi)` : ""}.${stop != null ? ` Günün en düşüğü stopun ${pct(bar[3] / stop - 1)} üstünde kaldı.` : ""}`;
+  } else if (shown === ib) {
+    const how = t.reason === "stop"
+      ? (t.gapped ? "fiyat stopun altında açıldı, açılıştan satıldı" : "gün içinde stop seviyesine değdi, o fiyattan satıldı")
+      : t.reason === "exit" ? "çıkış kuralı bir önceki kapanışta oluştu, açılışta satıldı"
+        : t.reason === "time" ? "süre doldu, açılışta satıldı" : (REASON[t.reason] || "").toLowerCase();
+    story = `Satış: ${price(t.exit_price)}; ${how}. Sonuç komisyon sonrası ${pct(t.net)} (${inR(t.r, 2)}).`;
+  } else story = `İşlem kapandı: ${pct(t.net)} (${inR(t.r, 2)}). Sonraki günler yalnız bağlam için.`;
+
+  return (
+    <div className="group group-pad replay" tabIndex={0}
+         onKeyDown={(e) => { if (e.key === "ArrowRight") move(1); if (e.key === "ArrowLeft") move(-1); }}>
+      <div className="chart-head">
+        <div className="small">
+          <b>Adım adım</b> <span className="dim">· {title} · </span><Side />{" "}
+          <span className="dim">alış {day(t.entry)}</span>
+        </div>
+        <button className="link" onClick={onClose} style={{ fontSize: 13 }}>Kapat</button>
+      </div>
+      <div className="micro num" style={{ marginBottom: 6 }}>
+        {day(bar[0])} · Açılış {price(bar[1])} · Yüksek {price(bar[2])} · Düşük {price(bar[3])} ·{" "}
+        <span className={`s-${bar[4] >= bar[1] ? "good" : "critical"}`}>Kapanış {price(bar[4])}</span>
+      </div>
+      <svg viewBox={`0 0 ${RW} ${RH}`} width="100%" role="img"
+           aria-label={`${title}: ${day(t.entry)} alışının mum mum yeniden oynatımı`}>
+        {[0.1, 0.35, 0.6, 0.85].map((k) => lo + (hi - lo) * k).map((g) => (
+          <g key={g}>
+            <line x1={PL} x2={RW - PR} y1={y(g)} y2={y(g)} stroke="var(--hair)" strokeWidth="1" />
+            <text x={RW - PR + 6} y={y(g) + 4} fontSize="10" fill="var(--ink-3)">{price(g)}</text>
+          </g>
+        ))}
+        {inTrade && (
+          <g>
+            {unit && (
+              <>
+                <rect x={x(ia) - step / 2} width={Math.max(right - x(ia) + step / 2, 2)} y={y(entry)}
+                      height={y(stop) - y(entry)} fill="var(--critical)" opacity="0.16" />
+                <rect x={x(ia) - step / 2} width={Math.max(right - x(ia) + step / 2, 2)}
+                      y={y(entry + ladder.length * unit || entry)}
+                      height={y(entry) - y(entry + ladder.length * unit || entry)}
+                      fill="var(--good)" opacity="0.13" />
+                <line x1={x(ia) - step / 2} x2={RW - PR} y1={y(stop)} y2={y(stop)} stroke="var(--critical)"
+                      strokeWidth="1.5" strokeDasharray="5 4" />
+                <text x={RW - PR + 6} y={y(stop) + 4} fontSize="10" fill="var(--critical)">stop −1R</text>
+                {ladder.map((k) => (
+                  <g key={k}>
+                    <line x1={x(ia) - step / 2} x2={RW - PR} y1={y(entry + k * unit)} y2={y(entry + k * unit)}
+                          stroke="var(--good)" strokeWidth="1" strokeDasharray="2 4" />
+                    <text x={RW - PR + 6} y={y(entry + k * unit) + 4} fontSize="10" fill="var(--good)">+{k}R</text>
+                  </g>
+                ))}
+              </>
+            )}
+            <line x1={x(ia) - step / 2} x2={RW - PR} y1={y(entry)} y2={y(entry)} stroke="var(--ink)"
+                  strokeWidth="1.2" />
+            <text x={RW - PR + 6} y={y(entry) + 4} fontSize="10" fill="var(--ink)">alış</text>
+          </g>
+        )}
+        {view.slice(0, shown + 1).map((p, i) => {
+          const up = p[4] >= p[1];
+          const top = y(Math.max(p[1], p[4])), bottom = y(Math.min(p[1], p[4]));
+          return (
+            <g key={p[0]} fill={`var(--${up ? "good" : "critical"})`} stroke={`var(--${up ? "good" : "critical"})`}
+               opacity={i === shown ? 1 : 0.85}>
+              <line x1={x(i)} x2={x(i)} y1={y(p[2])} y2={y(p[3])} strokeWidth="1" />
+              <rect x={x(i) - body / 2} width={body} y={top} height={Math.max(bottom - top, 1)} stroke="none"
+                    rx={body > 4 ? 1 : 0} />
+            </g>
+          );
+        })}
+        {shown >= is && is < ia && (
+          <text x={x(is)} y={RH - PB + 14} fontSize="10" textAnchor="middle" fill="var(--ink-2)">sinyal</text>
+        )}
+        {inTrade && (
+          <path d={`M${x(ia) - 6},${y(entry) + 12} L${x(ia) + 6},${y(entry) + 12} L${x(ia)},${y(entry) + 2} Z`}
+                fill="var(--accent)" />
+        )}
+        {over && (
+          <path d={`M${x(ib) - 6},${y(t.exit_price) - 12} L${x(ib) + 6},${y(t.exit_price) - 12} L${x(ib)},${y(t.exit_price) - 2} Z`}
+                fill={`var(--${tone(t.net)})`} />
+        )}
+        <line x1={x(shown)} x2={x(shown)} y1={PT} y2={RH - PB} stroke="var(--ink-3)" strokeWidth="1"
+              strokeDasharray="2 3" />
+      </svg>
+      <div className="replay-controls">
+        <button className="seg" onClick={() => { setPlaying(false); setShown(0); }} aria-label="Başa dön">⏮</button>
+        <button className="seg" onClick={() => move(-1)} disabled={shown === 0}>‹ Geri</button>
+        <button className="seg on" onClick={() => move(1)} disabled={shown >= view.length - 1}>İleri ›</button>
+        <button className="seg" onClick={() => setPlaying(!playing)} disabled={shown >= view.length - 1}>
+          {playing ? "⏸ Durdur" : "▶ Oynat"}
+        </button>
+        <button className="seg" onClick={() => { setPlaying(false); setShown(view.length - 1); }}
+                aria-label="Sona git">⏭</button>
+        <span className="micro num">mum {shown + 1} / {view.length} · klavyede ← →</span>
+      </div>
+      <div className="small" style={{ marginTop: 10 }}>{story}</div>
+      <div className="fields" style={{ marginTop: 12 }}>
+        <Field label="Sinyal">{shortDay(t.signal)}</Field>
+        <Field label="Alış">{shown >= ia ? price(entry) : "–"}</Field>
+        <Field label="Stop · 1R">
+          {shown >= ia && stop != null ? <>{price(stop)} <span className="dim">· {riskOf(t.risk)}</span></> : "–"}
+        </Field>
+        <Field label={over ? "Satış" : "Şu anki kapanış"}>{over ? price(t.exit_price) : price(bar[4])}</Field>
+        <Field label={over ? "Sonuç (net)" : "Açık kâr / zarar"}>
+          {over ? <span className={`s-${tone(t.net)}`}>{pct(t.net)} ({inR(t.r, 2)})</span>
+            : inTrade ? <span className={`s-${tone(bar[4] - entry)}`}>
+                {pct(bar[4] / entry - 1)}{closeR != null && <> ({inR(closeR, 2)})</>}
+              </span> : "–"}
+        </Field>
+        <Field label={units != null ? `${count(units)} adetle` : "Hesap girilmedi"}>
+          {units == null ? "–" : !inTrade ? money(units * entry, currency)
+            : <span className={`s-${tone((over ? t.exit_price : bar[4]) - entry)}`}>
+                {((over ? t.exit_price : bar[4]) - entry) >= 0 ? "+" : "−"}
+                {money(Math.abs(units * ((over ? t.exit_price : bar[4]) - entry)), currency)}
+              </span>}
+        </Field>
+      </div>
+      <div className="micro" style={{ marginTop: 10 }}>
+        Kırmızı bölge alıştan stopa kadar olan mesafedir (1R); yeşil bölge kâr tarafı, kesikli çizgiler her
+        R'yi gösterir. Kuralın sabit bir kâr hedefi yoktur: çıkış kuralı, süre sınırı ya da stop hangisi önce
+        gelirse o kapatır. Uygulamadaki kuralların hepsi alış yönlüdür; açığa satış işlemi yoktur.
+        {units != null && ` Adet, hesabının %${(budget * 100).toFixed(1).replace(".", ",")}'i riske edilerek hesaplandı; tutar komisyon öncesidir${cost ? ` (taraf başına %${(cost * 100).toFixed(2).replace(".", ",")})` : ""}.`}
+      </div>
+    </div>
+  );
+}
+
 function Journal({ market, instrument, onCompany }) {
   const [d, setD] = useState(null);
   const [error, setError] = useState(null);
   const [pick, setPick] = useState(null);
   const [all, setAll] = useState(false);
   const [single, setSingle] = useState(false);
+  const [replay, setReplay] = useState(null);
+  const known = useMemo(() => new Set((d?.prices || []).map((p) => p[0])), [d]);
 
   useEffect(() => {
     let live = true;
-    setD(null); setError(null); setPick(null); setAll(false); setSingle(false);
+    setD(null); setError(null); setPick(null); setAll(false); setSingle(false); setReplay(null);
     fetch(`/api/signals/${market}/${encodeURIComponent(instrument)}`)
       .then(async (r) => {
         const body = await r.json();
@@ -630,6 +1015,17 @@ function Journal({ market, instrument, onCompany }) {
       .catch((e) => live && setError(String(e)));
     return () => { live = false; };
   }, [market, instrument]);
+
+  // A link can open one trade's replay directly: ?r=<its entry date>.
+  useEffect(() => {
+    if (!d) return;
+    const want = new URLSearchParams(window.location.search).get("r");
+    if (!want) return;
+    for (const s of d.systems.filter((x) => x.combined)) {
+      const t = s.trades.find((x) => x.entry === want);
+      if (t) { setPick(s.id); setReplay(t); return; }
+    }
+  }, [d]);
 
   if (error) return <div className="group group-pad small">{error}</div>;
   if (!d) return <div className="small dim" style={{ marginTop: 24 }}>Yükleniyor…</div>;
@@ -721,7 +1117,8 @@ function Journal({ market, instrument, onCompany }) {
       </div>
 
       {(joint.length > 1 || single) && (
-        <Segments label="Algoritma" value={system.id} onChange={(k) => { setPick(k); setAll(false); }}
+        <Segments label="Algoritma" value={system.id}
+                  onChange={(k) => { setPick(k); setAll(false); setReplay(null); }}
                   options={chips(single ? [...joint, ...singles] : joint)} />
       )}
 
@@ -745,8 +1142,15 @@ function Journal({ market, instrument, onCompany }) {
         </div>
       </div>
 
+      {replay && (
+        <div style={{ marginTop: 22 }}>
+          <TradeReplay prices={d.prices} trade={replay} title={`${d.instrument} · ${system.title}`}
+                       currency={d.currency} cost={d.cost_per_side ?? 0} onClose={() => setReplay(null)} />
+        </div>
+      )}
+
       <div className="section-title" style={{ marginTop: 28 }}>
-        İşlemler <span className="dim">· 2006'dan bugüne {system.trades.length}</span>
+        İşlemler <span className="dim">· 2006'dan bugüne {system.trades.length} · ▶ ile bir işlemi adım adım izle</span>
       </div>
       <div className="group">
         <div className="sigtrades sighead micro">
@@ -756,6 +1160,10 @@ function Journal({ market, instrument, onCompany }) {
         {rows.map((t, i) => (
           <div className="sigtrades small rise" style={{ "--i": i }} key={`${t.signal}-${i}`}>
             <span className="num">
+              {t.entry && known.has(t.entry) && (
+                <button className="link replay-go" aria-label={`${day(t.entry)} alışını adım adım izle`}
+                        onClick={() => setReplay(t)}>▶</button>
+              )}
               {t.entry ? <>{day(t.entry)} <span className="dim">· {price(t.entry_price)}</span></>
                 : <span className="dim">yarın açılışta</span>}
             </span>
@@ -805,6 +1213,11 @@ export default function Signals({ market, instrument, onMarket, onInstrument, on
   const [tab, setTab] = useState("signals");
   const [algo, setAlgo] = useState(null);
   const [rules, setRules] = useState(false);
+  const [only, setOnly] = useState("all");
+  // The reader's own account and risk a trade, kept in this browser only; a
+  // lira account and a dollar account are different numbers.
+  const [accountText, setAccountText] = useStored(market === "bist" ? "account-try" : "account-usd");
+  const [riskText, setRiskText] = useStored("risk-percent");
 
   const load = useCallback(async () => {
     try {
@@ -816,7 +1229,7 @@ export default function Signals({ market, instrument, onMarket, onInstrument, on
     } catch (e) { setError(String(e)); return null; }
   }, [market]);
 
-  useEffect(() => { setD(null); setAlgo(null); load(); }, [load]);
+  useEffect(() => { setD(null); setAlgo(null); setOnly("all"); load(); }, [load]);
 
   // While the rebuild runs the file on disk is the old one; ask again until
   // the job is over, then read the new file.
@@ -851,13 +1264,16 @@ export default function Signals({ market, instrument, onMarket, onInstrument, on
 
   const joint = (d?.systems || []).filter((s) => s.combined);
   const hasJoint = joint.length > 0;
-  const mine = (d?.signals || []).filter((s) => Boolean(s.combined) === hasJoint);
+  const every = (d?.signals || []).filter((s) => Boolean(s.combined) === hasJoint);
+  const mine = every.filter((s) => only === "all" || s.system === only);
   const shown = mine.filter((s) => kind === "all" || s.state === kind);
   const counts = { pending: 0, open: 0 };
   for (const s of mine) counts[s.state] += 1;
   const listed = (d?.systems || []).filter((s) => !s.combined && s.status === "listed");
   const marked = (d?.systems || []).filter((s) => !s.combined && s.status === "marked");
   const current = joint.find((s) => s.id === algo) || joint[0];
+  const account = amount(accountText);
+  const budget = (amount(riskText) ?? (d?.risk_per_trade ?? 0.01) * 100) / 100;
 
   return (
     <>
@@ -877,6 +1293,11 @@ export default function Signals({ market, instrument, onMarket, onInstrument, on
                       ]} />
             <span className="micro">
               {day(d.through)} kapanışı ·{" "}
+              {missedSessions(d.through) > 0 && (
+                <span className="s-warning">
+                  {missedSessions(d.through)} seans eksik (tatil değilse) ·{" "}
+                </span>
+              )}
               <button className="link" onClick={refresh} disabled={d.refreshing} style={{ fontSize: 12.5 }}>
                 {d.refreshing ? "yenileniyor…" : "veriyi yenile"}
               </button>
@@ -891,6 +1312,44 @@ export default function Signals({ market, instrument, onMarket, onInstrument, on
                   ? "Algoritmanın bugün pozisyonda olduğu ya da yarın alacağı enstrümanlar. Hepsi alış yönlüdür: alınır, çıkış kuralı ya da stop gelince satılır. Açığa satış yoktur."
                   : "Bu piyasada koşulları sağlayan bir birleşik algoritma çıkmadı; liste tek tek kurallardandır."}
               </div>
+              <div className="sizing">
+                <label className="micro">
+                  Hesap ({d.currency === "TRY" ? "₺" : "$"})
+                  <input inputMode="decimal" value={accountText} placeholder="örn. 10000"
+                         onChange={(e) => setAccountText(e.target.value)} />
+                </label>
+                <label className="micro">
+                  İşlem başı risk (%)
+                  <input inputMode="decimal" value={riskText} placeholder="1"
+                         onChange={(e) => setRiskText(e.target.value)} />
+                </label>
+                <span className="micro">
+                  {account
+                    ? `1R = ${money(account * budget, d.currency)}: stop olan her işlem bu kadar kaybettirir; adet buna göre çıkar, pozisyona tavan konmaz.`
+                    : "Hesabını yazarsan her sinyalde alınacak adet ve tutar görünür. Yalnız bu tarayıcıda saklanır."}
+                </span>
+              </div>
+              {joint.length > 1 && (
+                <Segments label="Algoritma" value={only} onChange={setOnly} options={[
+                  { key: "all", label: "Tüm algoritmalar", count: every.length },
+                  ...joint.map((s) => ({ key: s.id, label: s.title,
+                                         count: every.filter((x) => x.system === s.id).length })),
+                ]} />
+              )}
+              {d.breadth && (
+                <div className={`micro ${d.breadth.falling ? "note s-warning" : ""}`}
+                     style={{ margin: "0 22px 12px" }}>
+                  Piyasa trendi: üyelerin %{Math.round(d.breadth.share * 100)}'i 200 günlük ortalamasının üstünde
+                  {d.breadth.falling
+                    ? (joint.some((x) => x.performance?.funded?.rows.some((r) => r.gate))
+                      ? " (düşen piyasa). Trend filtresine göre bugünkü \"Yeni sinyal\" satırları alınmaz."
+                      : " (düşen piyasa).")
+                    : d.breadth.share < 0.6 ? " (kararsız piyasa)." : " (yükselen piyasa)."}
+                </div>
+              )}
+              {joint.filter((x) => x.note && (only === "all" || only === x.id)).map((x) => (
+                <div className="micro note s-warning" key={x.id} style={{ margin: "0 22px 12px" }}>{x.note}</div>
+              ))}
               <Segments label="Durum" value={kind} onChange={setKind} options={[
                 { key: "all", label: "Tümü", count: counts.pending + counts.open },
                 { key: "pending", label: "Yeni sinyal", count: counts.pending },
@@ -902,7 +1361,7 @@ export default function Signals({ market, instrument, onMarket, onInstrument, on
                 )}
                 {shown.map((s, i) => (
                   <SignalCard key={`${s.instrument}-${s.system}`} s={s} d={d} index={i}
-                              onOpen={onInstrument} />
+                              onOpen={onInstrument} account={account} budget={budget} />
                 ))}
               </div>
               <div className="section-title" style={{ marginTop: 26 }}>Başka bir enstrümanın geçmişi</div>
@@ -994,3 +1453,5 @@ export default function Signals({ market, instrument, onMarket, onInstrument, on
     </>
   );
 }
+
+export { Segments, amount, day, inR, money, price, tone, useStored };

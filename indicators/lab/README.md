@@ -769,3 +769,251 @@ against 7.03%). The criterion written for it was too easy: it did not ask
 for the excess over constant exposure by year.
 
     <venv>/python indicators/lab/capital.py issuance | calm seen | calm read | dips seen | dips read
+
+## The rule as an account of a given size; SPY scaled by its volatility
+
+`capital.py funded` and `capital.py scaled` (plan.md, Phases 41 and 42,
+2026-11-20).
+
+**The every-signal rule on an account under 10,000 dollars (Phase 41).**
+R as the owner defines it: a fixed sum of money, here 1% of the starting
+account, with the position sized as that sum over the stop's distance and
+no cap. A signal the account cannot fund at full size is skipped, never
+shrunk. A side costs the larger of one dollar and the market's rate; idle
+money earns bills, borrowed money pays bills plus 1.5%, both on positions
+at the previous close's prices. 200 seeds for the order of a day's
+signals, medians.
+
+| S&P 500 2017-2025 | Taken of 3,152 | A month | Open at once | R a trade | R and $ a month | Yearly / drawdown | Members at the same share | Gap, seeds over |
+|---|---|---|---|---|---|---|---|---|
+| 3,000 at 1x | 198 | 1.8 | 12.7 | +0.36 | +0.68, +20 | +6.0% / -32% | +6.7% | -0.74, 32% |
+| 5,000 at 1x | 204 | 1.9 | 13.0 | +0.38 | +0.73, +37 | +6.3% / -31% | +6.7% | -0.41, 39% |
+| 10,000 at 1x | 206 | 1.9 | 13.0 | +0.40 | +0.76, +76 | +6.5% / -31% | +6.8% | -0.07, 50% |
+| 3,000 at 2x | 440 | 4.1 | 27.5 | +0.35 | +1.40, +42 | +7.2% / -55% | +6.9% | +0.26, 54% |
+| 5,000 at 2x | 456 | 4.2 | 28.5 | +0.37 | +1.56, +78 | +8.1% / -55% | +6.8% | +1.23, 72% |
+| 10,000 at 2x | 471 | 4.4 | 29.0 | +0.38 | +1.67, +167 | +8.7% / -55% | +6.9% | +1.69, 79% |
+
+Members held: +12.0% a year, -40%. On the S&P 400/600 (2011-2025) all six
+accounts are under the members at their own share invested by 1.2 to 2.3
+points (5.7 to 8.4% a year against 7.7 to 9.7%; held +12.1%, -45%).
+
+Not worth trading. At 1x it is under its benchmark everywhere. At 2x on
+the S&P 500 the median seed is over it, but year by year the gap is -1.3
+to 0.0 points with t -0.3 to 0.0, it is absent on mid/small, and the
+account makes 7 to 9% with a -55% drawdown where holding made 12% with
+-40%. A trade of the funded account makes +0.40R, not the +0.585R of all
+signals, because the account has room after trades stop out: it takes
+2.8% of 2017's signals (+1.48R a trade) and 13.2% of 2022's (+0.18R). The
+one-dollar minimum costs 0.002R at 10,000 dollars and 0.047R at 3,000.
+An account of 10,000 dollars at 1% risk takes about two trades and makes
++0.76R, 76 dollars, a month.
+
+First coded with cash as the account less positions at cost; the auditor
+found open profits earning bills and paying no borrowing, and that 20
+seeds could not carry the line (three S&P 500 accounts passed by chance
+and by that fault). The figures above are after both corrections. A
+skipped signal is not offered again; with re-offering the auditor gets
++0.46R a trade and 6.96% against 6.39% at 10,000 at 1x.
+
+**SPY at min(1.5, 12% / its 20-day volatility), monthly (Phase 42).**
+Placebo: the constant mix of SPY and bills at the rule's own mean weight.
+
+| | Rule | Constant mix | SPY held |
+|---|---|---|---|
+| 2006-2025 | +10.5% / -29%, Sharpe 0.65 | +10.6% / -54%, 0.54 | +10.8% / -55% |
+| 2006-2016 | +8.4% / -29%, 0.57 | +7.3% / -53%, 0.41 | +7.5% / -55% |
+| 2017-2025 | +13.0% / -21%, 0.73 | +14.9% / -34%, 0.72 | +15.0% / -34% |
+
+Killed: one point a year over the mix on 2006-2025 and not under it on
+2017-2025 were required. It halves the worst fall and gives about two
+points a year back in the recoveries since 2017 (2019 +22% against +30%,
+2020 +1% against +18%). The 2006-2016 edge shrinks with the fill: +1.2,
++0.7, +0.3, -0.3 points at 1, 2, 3 and 5 days.
+
+## A short side chosen by company data
+
+`shortside.py` (plan.md, Phase 44, 2026-11-21). Not the mirror of a long
+rule: on the day a FINRA short interest settlement becomes public, the
+S&P 500 members in the top fifth by net share issuance and days to cover
+inside their sector, shorted when half or fewer of the members are over
+their 200-day average; stop 2.5 ATR, out after 15 sessions; 0.10% a side
+and a 1% a year borrow fee. 2018-02 to 2026, 24 falling cohorts, read once.
+
+| | R a trade | Winners | Win / loss |
+|---|---|---|---|
+| The rule (2,158 trades) | -0.050 | 40% | +1.07 / -0.78 |
+| Issuance alone | -0.084 | 39% | |
+| Days to cover alone | -0.021 | 40% | |
+| The rule in a rising market (6,950) | -0.146 | 41% | |
+| Matched random member, same days | -0.072 | | |
+| Rule minus matched placebo | +0.022 (t 1.6 over cohorts) | | |
+
+A 10,000 dollar account at 100 dollars a trade and at most ten shorts
+takes 194 of the trades, loses 0.09R on each, and makes +0.4% a year with a
+-20% drawdown where bills made +2.7% and the members shorted at the same
+share on the same clock made -0.2%. Beside the long account of Phase 41 it
+lowers the Sharpe by 0.09. Killed: +0.10R over the placebo with t 2, a rule
+above zero and an account over bills were required. The auditor's exact
+placebo gives +0.026R, t 1.88; by cohort the rule's own level is -0.05R
+with a standard error of 0.15 (24 cohorts, six market falls). After a
+gate-down close the members rose +1.76% over the next 16 sessions in
+2017-2026: the gate marks a market that has already fallen.
+
+## Held through the expected earnings announcement
+
+`announce.py` (plan.md, Phase 45, 2026-11-21). A member is bought five
+sessions before the day its announcement is expected (last year's reaction
+day plus 364 days) and sold at the open six sessions after it; stop 2.5
+ATR. Placebo: every other member on the same days with no announcement of
+its own near, same stop and holding time. Signals from 2017, read once.
+
+| | S&P 500, 2017 to 2026-10 |
+|---|---|
+| Trades, announcement inside the hold | 15,940, 87.9% |
+| The rule, R a trade | +0.044 (49% winners, +1.04 / -0.92; 35% stopped, 9% gapped at -1.54R) |
+| Other members, same days | +0.044 |
+| Rule minus them, by day | +0.011 (t 0.45 over 40 seasons); -0.003 without 2024 |
+| Account of 10,000: yearly / drawdown | +5.4% / -38% (14.8 trades a month, 7 open) |
+| Placebo account | +4.6% / -28% |
+| Members at the account's own share invested | +10.1% / -30% |
+| Members held | +12.5% / -40% |
+
+Killed: +0.04R with t 2 over the placebo and an account over the members
+at its own share were required. The announcement adds nothing to holding
+another member over the same days, and about 175 round trips a year cost a
+10,000 dollar account some five points.
+
+## A model that chooses among the long-hold candidates
+
+`picker.py` (plan.md, Phase 46, 2026-11-21). Every member-day on which the
+long-hold rule would enter (about 150 a day) is traded on its own with the
+rule's stop and exit. 56 features, each a rank among the day's candidates:
+the 36 components and twenty new ones (trend fit, time since the high and
+low, beta and residual deviation, tail returns, Amihud, range and
+overnight measures, price-volume correlation). A ridge and 200 boosted
+depth-2 trees are fitted, for each year from 2017, on candidates whose
+trades closed before that year, to the trade's result over the members
+less the day's candidates of the same range third. The top tenth by the
+two models' mean rank is taken. Entries 2017 to 2024-10, read once.
+
+| Top tenth less the matched pool, by day | Gap a trade | t over quarters | In R |
+|---|---|---|---|
+| Labels shuffled within the day (control) | -0.80% | -1.1 | -0.145 |
+| The model | -0.95% | -2.3 | -0.072 |
+| Its bottom tenth | +0.72% | +1.4 | +0.029 |
+| Ridge alone / trees alone | -0.76% / +0.02% | -1.6 / 0.0 | |
+| Ridge on the 36 old components | -0.74% | -0.6 | |
+
+| Account of 10,000 | Yearly | Drawdown | Members at its share |
+|---|---|---|---|
+| The model's picks | +6.9% | -31% | +6.6% |
+| Random candidates | +7.2% | -30% | +6.2% |
+| Members held | +12.5% | -40% | |
+
+Killed, and unreadable by its own gate: the control was to sit within
+0.3% of the pool. Checked afterwards: a random tenth has a standard
+deviation of 0.12%, but a ridge fitted to shuffled labels has 0.51% (one
+arbitrary direction through the features held for a year), so the
+tolerance was three times too tight. The ridge on true labels is 1.5
+standard deviations under that shuffled distribution. The model's account
+beats the paired random account in 42% of seeds. Picks and pool are
+stopped equally often (52%) at the same width.
+
+## Four-hour bars: which method
+
+`fourhour.py` (plan.md, Phase 47, 2026-11-21). Four-hour bars built from
+complete one-hour rows, two a day (US: the first four hours and the rest
+of the session; BIST: 06:30 to 09:30 and 10:30 to 14:30 UTC), 2023-12 to
+2026-11. Seven entry methods inside a grid of 840 a market (5 daily
+contexts x 7 methods x 3 ATR stops x 8 exits). Every signal is traded on
+its own; the placebo gives the same number of entries at each bar to
+random instruments passing the same context, 200 times for the grid and
+1,000 for the seven primaries. Period A to 2026-03-31; B from 2026-04-01
+is read only for what passes a gate.
+
+| The seven primaries, R less placebo (D) | US stocks | ETFs | BIST |
+|---|---|---|---|
+| Close through yesterday's high | -0.005 | -0.024 | -0.009 |
+| 20-bar high | +0.000 | -0.033 | -0.034 |
+| 55-bar high | +0.007 | -0.001 | -0.036 |
+| RSI back over 30 | -0.009 | -0.034 | -0.014 |
+| Back over the 20-bar mean | +0.004 | +0.049 | +0.015 |
+| Back inside the lower band | +0.001 | +0.045 | +0.007 |
+| Volume thrust | -0.030 | +0.118 | -0.043 |
+| Family p of the best of seven | 0.89 | 0.07 | 0.86 |
+| Best cell of 840: D found / by chance | +0.186 / +0.172 | +0.161 / +0.169 | +0.169 / +0.147 |
+| Its family p | 0.39 | 0.10 | 0.70 |
+
+No gate opened (a family p of 0.02 was required), period B was not read,
+and no market has a four-hour system. A round trip costs 0.05 to 0.07R at
+these stops (2 to 6% of price).
+
+The auditor reproduced every figure and found the family p too generous:
+the placebo draws instruments independently while a method's picks fire
+together, so fake methods (the signals shifted in time) reach p 0.02 in 7
+to 25% of cases. The ETF lean is ten trades on five days (without them
++0.005R). A planted edge of +0.15R on US stocks opens the gate nine times
+in ten; edges under +0.10R are not detectable here.
+
+    <venv>/python indicators/lab/fourhour.py build
+    <venv>/python indicators/lab/fourhour.py
+
+## Phase 50: the dip score cut finer than the top tenth (2026-11-22, not audited)
+
+The owner's question: take only the highest-potential trades. S&P 500 lab
+panel, the stored dip model's score cut at the 95th, 98th and 99th
+percentile of the 2006-2016 scores; every signal on its own, after costs.
+
+| cut | 2017-2021: a month, R, less placebo (p) | 2022 to 2026-10: a month, R, less placebo (p) |
+|---|---|---|
+| top 10% (the algorithm) | 155, +0.174R | 136, +0.083R |
+| top 5% | 71, +0.209R, +0.012 (0.024) | 55, +0.107R, +0.010 (0.123) |
+| top 2% | 28, +0.233R, +0.015 (0.099) | 17, +0.145R, +0.038 (0.025) |
+| top 1% | 15, +0.270R, +0.036 (0.009) | 7, +0.193R, +0.063 (0.013) |
+
+Placebo: the same number of signals drawn from the same day's top tenth,
+1,000 draws. Account of 10,000 dollars from 2017, lab cost, idle money
+at bills, median of 200 orderings (members held 12.5% a year, SPY 15.0%):
+
+| cut | risk | trades a month | R taken | invested | a year | drawdown | members at own share |
+|---|---|---|---|---|---|---|---|
+| top 10% | 1% | 15.0 | +0.059 | 50% | 8.6% | -39% | 7.8% |
+| top 5% | 3% | 5.5 | +0.068 | 42% | 10.1% | -39% | 8.3% |
+| top 2% | 3% | 3.6 | +0.091 | 27% | 9.7% | -38% | 8.6% |
+| top 1% | 1% | 3.5 | +0.140 | 11% | 6.9% | -33% | 5.9% |
+| top 1% | 3% | 2.3 | +0.127 | 17% | 9.5% | -36% | 6.7% |
+
+R a trade rises and the number of trades falls as fast; no row reaches
+the members held. The top 1% has no signal in 29 of 118 months and 39% of
+its stops are wider than 15% of the price. Three cuts, two risks, two
+costs, one look, on years already read.
+
+## Phase 51: clustered losses, a crash budget and market detectors (2026-11-22, audited)
+
+The owner's request: foresee mass stop-outs like March 2020 by a trailing
+stop or a rule that reads the market. Long-hold rule, S&P 500 2017-2025,
+10,000 dollars, 1R = 100 fixed, leverage 2, 200 orderings, after the
+auditor's slot fix (members held +12.0%, -40%; SPY +15.1%, -34%).
+
+Plain caps on open positions:
+
+| cap | a year | drawdown | worst month (median) | orderings worse than -10R | SPY + bills, same drawdown |
+|---|---|---|---|---|---|
+| 3 | +4.2% | -11% | -5.8R | 6% | +6.3% |
+| 5 | +5.0% | -15% | -9.0R | 34% | +7.9% |
+| 10 | +7.2% | -24% | -16.2R | 100% | +11.3% |
+| 20 | +9.0% | -38% | -32.0R | 100% | +15.1% |
+
+Detectors (thresholds from 2006-2016): D1 share of members over their
+50-day average, D2 SPY's 10-day volatility over its 250-day median, D3 the
+ten largest names under their 50-day average, D4 the account 10R under its
+60-day high. Actions: block entries, close all, tighten stops to 2 ATR
+under the highest close, short SPY for the open book. Fourteen cells at
+caps 10 and 20; none passed (worst month within -10R, 1 point over cap 5,
+1 point over the equal-drawdown mix, over the members at its own share,
+the 2018, 2020 and 2022 episodes). The closest, D2 close at cap 10:
++8.8%, -9%, -9.3R (worse than -10R in 29% of orderings), failed on the
+episodes, and on the index's 1951-2005 history D2 made +6.6% a year with
+-58% against +7.7% and -49% for the index. The positive control failed
+test 4 by construction. Elimination read on 2006-2016: no detector is
+followed by a lower 20-session return.

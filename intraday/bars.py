@@ -137,3 +137,7 @@ if __name__ == "__main__":
     print("%d sembol diskte; %s .. %s; sembol basina ortalama %d bar"
           % (len(have), min(a for a, _, _ in spans), max(b for _, b, _ in spans),
              sum(n for _, _, n in spans) / len(spans)))
+    # A run that lost more than a fifth of the symbols failed: the job's
+    # runner (scripts/retry.py) tries again on a non-zero exit.
+    if cmd == "collect" and len(failed) > 0.2 * len(universe()):
+        raise SystemExit(1)

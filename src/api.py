@@ -4,6 +4,7 @@ Thin by design: it caches, validates input and translates exceptions into
 status codes. Every number still comes from `report.build`, and the only
 route that costs money is the explicit analyze call.
 """
+import importlib.util
 import json
 import os
 import re
@@ -14,7 +15,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 import analyst
@@ -359,6 +360,135 @@ def signals_refresh():
     _REFRESH["job"] = subprocess.Popen([sys.executable, SIGNALS_JOB, "refresh"],
                                        stdout=log, stderr=subprocess.STDOUT)
     return {"refreshing": True, "started": True}
+
+
+def _lab_module(name):
+    """A lab file loaded by path: the lab's directory is not put on sys.path,
+    where its `shorts.py` and `signals.py` would sit beside this package's."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "indicators", "lab",
+                        name + ".py")
+    spec = importlib.util.spec_from_file_location("lab_" + name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+JOURNAL = _lab_module("journal")
+
+
+def _journal(call, *args):
+    try:
+        return call(*args)
+    except JOURNAL.LimitError as exc:
+        raise HTTPException(409, {"limits": exc.breaches})
+    except JOURNAL.UnknownTrade:
+        raise HTTPException(404, "islem bulunamadi")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+def _mode(mode):
+    if mode is not None and mode not in JOURNAL.MODES:
+        raise HTTPException(400, "gecersiz mod: %s" % mode)
+    return mode
+
+
+@app.get("/api/journal")
+def journal(mode: Optional[str] = None):
+    """The owner's own trades, their figures in R, his limits and the
+    instrument classes the calculator knows. Read from the record on disk."""
+    return _journal(JOURNAL.view, _mode(mode))
+
+
+@app.get("/api/journal/stats")
+def journal_stats(mode: Optional[str] = None):
+    return _journal(JOURNAL.stats, _mode(mode))
+
+
+@app.get("/api/journal/size")
+def journal_size(cls: str, side: str, entry: float, stop: float,
+                 account: Optional[float] = None, risk: Optional[float] = None,
+                 margin: Optional[float] = None):
+    """Units for a fixed sum at risk. The one place the sizing is computed:
+    the page asks here instead of repeating the arithmetic."""
+    return _journal(JOURNAL.size, cls, side, entry, stop, account, risk, margin)
+
+
+@app.post("/api/journal")
+def journal_open(payload: dict = Body(...)):
+    trade_id = _journal(JOURNAL.open_trade, payload)
+    return {"id": trade_id}
+
+
+@app.post("/api/journal/limits")
+def journal_limits(payload: dict = Body(...)):
+    return _journal(JOURNAL.set_limits, payload)
+
+
+@app.post("/api/journal/{trade_id}/stop")
+def journal_stop(trade_id: str, payload: dict = Body(...)):
+    _journal(JOURNAL.move_stop, trade_id, payload)
+    return {"ok": True}
+
+
+@app.post("/api/journal/{trade_id}/close")
+def journal_close(trade_id: str, payload: dict = Body(...)):
+    _journal(JOURNAL.close_trade, trade_id, payload)
+    return {"ok": True}
+
+
+_PRACTICE = {"module": None}
+
+
+def _practice(call, *args):
+    """The blind practice mode, loaded on first use (it needs numpy, TA-Lib
+    and the lab's fill model). Practice trades a restart left open in the
+    journal are run to their end before anything else."""
+    if _PRACTICE["module"] is None:
+        try:
+            module = _lab_module("practice")
+        except ImportError as exc:
+            raise HTTPException(503, "alistirma modu icin numpy ve TA-Lib gerekli: %s" % exc)
+        module.orphans(JOURNAL)
+        _PRACTICE["module"] = module
+    try:
+        return getattr(_PRACTICE["module"], call)(*args)
+    except KeyError:
+        raise HTTPException(404, "alistirma bulunamadi; yeni bir alistirma ac")
+    except JOURNAL.LimitError as exc:
+        raise HTTPException(409, {"limits": exc.breaches})
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+SESSION_RE = re.compile(r"^[0-9a-f]{10}$")
+
+
+def _sid(sid):
+    if not SESSION_RE.match(sid or ""):
+        raise HTTPException(400, "gecersiz alistirma")
+    return sid
+
+
+@app.post("/api/practice/new")
+def practice_new():
+    """A random stretch of history with no name and no dates."""
+    return _practice("new", JOURNAL)
+
+
+@app.post("/api/practice/{sid}/step")
+def practice_step(sid: str, payload: dict = Body(default={})):
+    return _practice("step", _sid(sid), JOURNAL, (payload or {}).get("n", 1))
+
+
+@app.post("/api/practice/{sid}/order")
+def practice_order(sid: str, payload: dict = Body(...)):
+    return _practice("order", _sid(sid), JOURNAL, payload)
+
+
+@app.post("/api/practice/{sid}/close")
+def practice_close(sid: str):
+    return _practice("close", _sid(sid), JOURNAL)
 
 
 @app.post("/api/analyze/{ticker}")
